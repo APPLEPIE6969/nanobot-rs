@@ -19,6 +19,11 @@ tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true
 eventsource-stream.workspace = true
+chrono.workspace = true
+# Already linked for TLS via rustls, so AWS SigV4's HMAC-SHA256 adds no new
+# dependency to the build graph.
+ring = "0.17"
+hex = "0.4"
 
 [dev-dependencies]
 tempfile.workspace = true

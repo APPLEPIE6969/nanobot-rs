@@ -1,0 +1,236 @@
+{
+  "_README": [
+    "Golden request bodies per adapter, for the Phase B acceptance criterion.",
+    "",
+    "PROVENANCE MATTERS. Each fixture records where its expected shape came from,",
+    "because not all of them are equally trustworthy:",
+    "",
+    "  captured   - recorded from a live provider response this port has seen.",
+    "  documented - transcribed from the provider's published API reference.",
+    "  python     - captured from upstream HKUDS/nanobot v0.3.5. NONE YET.",
+    "",
+    "The Phase B gate asks for bodies that byte-match the Python original. That",
+    "capture has not been taken: it needs the upstream Python package running with",
+    "a live credential, which this environment does not have. Everything labelled",
+    "`python` is therefore absent rather than guessed, and the gap is stated in",
+    "PLAN.md section 6.9 rather than papered over with a hand-written expectation.",
+    "",
+    "A fixture that changes is a contract change and must fail loudly. Do not",
+    "regenerate one to make a test green without understanding why it moved."
+  ],
+  "openai_compat": {
+    "provenance": "documented",
+    "source": "OpenAI chat-completions API reference",
+    "captured_from_live": false,
+    "captured_at": null,
+    "cases": {
+      "plain_turn": {
+        "request": {
+          "model": "gpt-4o",
+          "messages": [{ "role": "user", "content": "Hello!" }],
+          "stream": true
+        },
+        "expect": {
+          "model": "gpt-4o",
+          "messages": [{ "role": "user", "content": "Hello!" }],
+          "stream": true
+        }
+      },
+      "with_system_and_tools": {
+        "request": {
+          "model": "gpt-4o",
+          "system": "Be terse.",
+          "messages": [{ "role": "user", "content": "Read a.txt" }],
+          "tool": {
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {
+              "type": "object",
+              "properties": { "path": { "type": "string" } },
+              "required": ["path"]
+            }
+          },
+          "temperature": 0.1,
+          "max_tokens": 8192
+        },
+        "expect": {
+          "model": "gpt-4o",
+          "messages": [
+            { "role": "system", "content": "Be terse." },
+            { "role": "user", "content": "Read a.txt" }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": {
+                  "type": "object",
+                  "properties": { "path": { "type": "string" } },
+                  "required": ["path"]
+                }
+              }
+            }
+          ],
+          "temperature": 0.1,
+          "max_tokens": 8192,
+          "stream": true
+        }
+      }
+    }
+  },
+  "openai_compat_stream_frames": {
+    "provenance": "captured",
+    "source": "NVIDIA NIM, nvidia/nemotron-3-super-120b-a12b, live tool call",
+    "captured_from_live": true,
+    "captured_at": "2026-10-08",
+    "note": [
+      "Held in openai_compat.rs next to the parser it exercises. A whole tool",
+      "call arrived in a single frame here, so this fixture proves parsing but",
+      "NOT fragmentation tolerance; tests/streaming.rs covers the split case."
+    ],
+    "frames": [
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" there\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\ndata: [DONE]\n\n"
+    ]
+  },
+  "anthropic": {
+    "provenance": "documented",
+    "source": "Anthropic Messages API reference",
+    "captured_from_live": false,
+    "captured_at": null,
+    "cases": {
+      "plain_turn": {
+        "request": {
+          "model": "claude-opus-4-5",
+          "system": "Be terse.",
+          "messages": [{ "role": "user", "content": "Hello!" }],
+          "temperature": 0.1,
+          "max_tokens": 8192
+        },
+        "expect": {
+          "model": "claude-opus-4-5",
+          "system": "Be terse.",
+          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "Hello!" }] }],
+          "max_tokens": 8192,
+          "temperature": 0.1,
+          "stream": true
+        }
+      },
+      "tool_result_is_a_user_turn": {
+        "note": "This endpoint has no tool role. A tool result is a user turn holding a tool_result block.",
+        "expect": {
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok", "is_error": false }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "required_headers": {
+      "x-api-key": "<apiKey>",
+      "anthropic-version": "2023-06-01",
+      "content-type": "application/json"
+    },
+    "forbidden_headers": ["authorization"]
+  },
+  "openai_responses": {
+    "provenance": "documented",
+    "source": "OpenAI Responses API reference",
+    "captured_from_live": false,
+    "captured_at": null,
+    "cases": {
+      "plain_turn": {
+        "request": {
+          "model": "gpt-5",
+          "system": "Be terse.",
+          "messages": [{ "role": "user", "content": "Hello!" }],
+          "temperature": 0.1,
+          "max_tokens": 8192
+        },
+        "expect": {
+          "model": "gpt-5",
+          "instructions": "Be terse.",
+          "input": [
+            {
+              "type": "message",
+              "role": "user",
+              "content": [{ "type": "input_text", "text": "Hello!" }]
+            }
+          ],
+          "max_output_tokens": 8192,
+          "temperature": 0.1,
+          "stream": true
+        },
+        "must_not_contain": ["messages", "max_tokens"]
+      },
+      "tool_call_is_a_flat_item": {
+        "note": "A tool call is not attached to an assistant turn; it is its own input entry, and arguments are a JSON string.",
+        "expect": {
+          "input": [
+            {
+              "type": "function_call",
+              "call_id": "call_1",
+              "name": "read_file",
+              "arguments": "{\"path\":\"a.txt\"}"
+            }
+          ]
+        }
+      }
+    },
+    "terminal_events": ["response.completed", "response.incomplete", "response.failed"],
+    "has_done_sentinel": false
+  },
+  "azure_openai": {
+    "provenance": "documented",
+    "source": "Azure OpenAI REST reference",
+    "captured_from_live": false,
+    "captured_at": null,
+    "request_line": "POST /openai/deployments/{deployment}/chat/completions?api-version={version}",
+    "required_headers": { "api-key": "<apiKey>" },
+    "forbidden_headers": ["authorization"],
+    "notes": [
+      "The body is chat-completions and is therefore identical to the",
+      "OpenAI-compatible adapter's. Only the URL and the auth header differ, which",
+      "is why Azure reuses that parser rather than duplicating it.",
+      "",
+      "The model field carries the deployment name, which is Azure's own",
+      "convention: the endpoint is addressed by deployment, not by model."
+    ]
+  },
+  "bedrock": {
+    "provenance": "documented",
+    "source": "AWS Bedrock Converse API reference",
+    "captured_from_live": false,
+    "captured_at": null,
+    "cases": {
+      "plain_turn": {
+        "request": {
+          "model": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+          "system": "Be terse.",
+          "messages": [{ "role": "user", "content": "Hello!" }],
+          "temperature": 0.1,
+          "max_tokens": 8192
+        },
+        "expect": {
+          "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+          "messages": [{ "role": "user", "content": [{ "text": "Hello!" }] }],
+          "system": [{ "text": "Be terse." }],
+          "inferenceConfig": { "maxTokens": 8192, "temperature": 0.1 }
+        },
+        "must_not_contain": ["max_tokens"]
+      }
+    },
+    "request_line": "POST /model/{modelId}/converse",
+    "auth": "AWS4-HMAC-SHA256 (SigV4), credentials from the environment",
+    "streaming": {
+      "implemented": false,
+      "reason": "ConverseStream returns the AWS event stream binary format, not SSE.",
+      "remedy": "supports_streaming() reports false and the buffered Converse call is used. The framing belongs in Phase D, where a channel exists to exercise it."
+    }
+  }
+}

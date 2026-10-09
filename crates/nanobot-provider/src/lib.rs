@@ -22,13 +22,16 @@ use async_trait::async_trait;
 use nanobot_types::{LlmUsage, Message, ProviderError};
 
 pub mod anthropic;
+pub mod bedrock;
 pub mod factory;
 pub mod http;
 pub mod openai_compat;
 pub mod openai_responses;
+pub mod sigv4;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;
+pub use bedrock::BedrockProvider;
 pub use factory::{build, resolve};
 pub use openai_compat::OpenAiCompatProvider;
 pub use openai_responses::OpenAiResponsesProvider;

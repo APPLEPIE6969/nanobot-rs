@@ -313,7 +313,60 @@ config file were silently ignored:
 The first is the dangerous one: the config loaded cleanly and reported success
 while running a completely different model than requested.
 
-### 6.8 Dependency manifest
+### 6.9 Phase B acceptance: what is verified and what is not
+
+The Phase B gate asks for request bodies that **byte-match Python for Anthropic
+and OpenAI-compat**. That capture has not been taken. It needs upstream
+`HKUDS/nanobot` v0.3.5 running against a live credential so its request bodies can
+be recorded, and this environment has neither.
+
+`crates/nanobot-provider/tests/fixtures/request_contracts.json` is the harness
+that will hold those captures. Every expectation carries a `provenance` field,
+and a test enforces that the field is one of `captured`, `documented`, or
+`python`:
+
+- **`captured`** — recorded from a live provider. One exists: the NVIDIA NIM tool
+  call in `openai_compat.rs`.
+- **`documented`** — transcribed from the provider's published API reference.
+  All five adapters are at this level.
+- **`python`** — captured from the upstream implementation. **None exist.**
+
+A separate test asserts that no fixture claims a `python` provenance. The point is
+that "documented" must never drift into "verified" by accident in a commit
+message; the claim has to be made explicitly and can only be made after the
+capture.
+
+What the harness *does* establish today: each adapter emits the documented shape,
+a change to that shape fails here rather than at a provider, and a body carrying a
+field name the endpoint rejects (`messages` on the Responses API, `max_tokens`
+on Bedrock) fails the suite.
+
+To close the gate: install upstream nanobot, point it at a credential, intercept
+the outbound HTTP bodies for a fixed transcript, and paste them in as `python`
+fixtures. Until then Phase B is **not complete**.
+
+### 6.10 AWS SigV4 is hand-rolled and unproven against AWS
+
+`crates/nanobot-provider/src/sigv4.rs` implements Signature Version 4 rather than
+taking `aws-sigv4`, which would drag in the SDK request layer for a process held
+to an idle-RSS budget. `ring` is already linked for TLS, so HMAC-SHA256 costs
+nothing.
+
+What is tested: the construction steps are deterministic and inspectable, so the
+canonical request, credential scope, signed-header list, and four-step key
+derivation are all asserted. Every signed input is shown to change the signature,
+which catches a field being present but ignored.
+
+What is **not** tested: nothing has been accepted by the real service. AWS
+publishes a SigV4 test-suite; running it is the obvious next step and is not done.
+
+Bedrock streaming is also absent. `ConverseStream` returns the AWS event-stream
+binary format, not SSE, so `supports_streaming()` reports `false` and the buffered
+`Converse` call is used. That is a real user-visible limitation — a chat channel
+shows the whole reply at once — and it is deferred to Phase D where a channel
+exists to exercise the framing.
+
+### 6.11 Dependency manifest
 
 | Concern | Crate | Note |
 |---|---|---|

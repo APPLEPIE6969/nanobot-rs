@@ -218,7 +218,11 @@ impl OpenAiCompatProvider {
     }
 
     /// Serialises the request body.
-    fn build_body(
+    /// Builds the request body.
+    ///
+    /// Public so the contract test in `tests/request_contracts.rs` can assert the
+    /// shape without a network, matching the other adapters.
+    pub fn build_body(
         req: &CompletionRequest,
         extra_body: Option<&serde_json::Map<String, Value>>,
         stream: bool,

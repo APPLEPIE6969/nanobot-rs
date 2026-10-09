@@ -5,10 +5,13 @@
 
 use std::sync::Arc;
 
-use nanobot_config::{Config, ProviderConfig, ProviderSpec};
+use nanobot_config::{Config, ProviderSpec};
 use nanobot_types::ProviderError;
 
-use crate::{AnthropicProvider, OpenAiCompatProvider, OpenAiResponsesProvider, SharedProvider};
+use crate::{
+    AnthropicProvider, BedrockProvider, OpenAiCompatProvider, OpenAiResponsesProvider,
+    SharedProvider,
+};
 
 /// Resolves the provider for `model` and builds the adapter.
 ///
@@ -37,7 +40,7 @@ pub fn resolve(
         )));
     }
 
-    let provider = build(&resolved.name, resolved.config.clone(), config.api.timeout)?;
+    let provider = build(&resolved.name, config, config.api.timeout)?;
     Ok((resolved.name, provider))
 }
 
@@ -48,19 +51,40 @@ pub fn resolve(
 /// they share one adapter. The exceptions get their own, because routing them
 /// through the OpenAI shape produces a request the API rejects.
 ///
+/// Takes the whole [`Config`] rather than a flattened [`ProviderConfig`] because
+/// Bedrock carries a `region` that does not survive flattening.
+///
 /// # Errors
 ///
-/// Returns [`ProviderError::Unconfigured`] for a name with no adapter, and
-/// [`ProviderError::Transport`] when the client cannot be built.
-pub fn build(
-    name: &str,
-    config: ProviderConfig,
-    timeout: f64,
-) -> Result<SharedProvider, ProviderError> {
+/// Returns [`ProviderError::Unconfigured`] for a name with no adapter or no
+/// configuration, and [`ProviderError::Transport`] when the client cannot be
+/// built.
+pub fn build(name: &str, config: &Config, timeout: f64) -> Result<SharedProvider, ProviderError> {
     let spec: &ProviderSpec = nanobot_config::find_by_name(name)
         .ok_or_else(|| ProviderError::Unconfigured(format!("unknown provider '{name}'")))?;
 
-    let base_url = config
+    // Bedrock is not OpenAI-compatible and authenticates with SigV4 against
+    // credentials in the environment, so it needs the typed config rather than
+    // the flattened wire config. Handled before `wire` is resolved:
+    // `builtin_provider` has no `bedrock` arm because the flattened shape drops
+    // `region`, and looking it up first would report "no configuration" instead
+    // of naming the missing AWS credential.
+    if spec.name == "bedrock" {
+        let bedrock = config.providers.bedrock.clone();
+        return Ok(Arc::new(BedrockProvider::new(
+            spec.name, &bedrock, None, timeout,
+        )?));
+    }
+
+    // `wire` rather than shadowing `config`: see above.
+    let wire = config
+        .builtin_provider(name)
+        .or_else(|| config.custom_provider(name).map(|(_, custom)| custom))
+        .ok_or_else(|| {
+            ProviderError::Unconfigured(format!("no configuration found for '{name}'"))
+        })?;
+
+    let base_url = wire
         .api_base
         .clone()
         .or_else(|| spec.default_api_base.map(str::to_string));
@@ -69,11 +93,11 @@ pub fn build(
     // OpenAI's own newer models are reached: the registry name stays `openai`,
     // but the request vocabulary is the Responses API rather than
     // chat-completions.
-    if config.api_type == "responses" {
+    if wire.api_type == "responses" {
         return Ok(Arc::new(OpenAiResponsesProvider::new(
             spec.name,
             base_url.as_deref(),
-            config,
+            wire,
             timeout,
         )?));
     }
@@ -88,25 +112,22 @@ pub fn build(
         "anthropic" => Ok(Arc::new(AnthropicProvider::new(
             spec.name,
             base_url.as_deref(),
-            config,
+            wire,
             timeout,
         )?)),
-        "bedrock" => Err(ProviderError::Unconfigured(
-            "AWS Bedrock needs its own Converse adapter; not implemented yet".into(),
-        )),
         // Azure speaks chat-completions but routes by deployment name and uses an
         // `api-key` header, so it needs the URL and auth shaped differently.
         // Same parser, different endpoint.
         "azure_openai" => Ok(Arc::new(OpenAiCompatProvider::azure(
             spec.name,
             base_url.as_deref(),
-            config,
+            wire,
             timeout,
         )?)),
         other => Ok(Arc::new(OpenAiCompatProvider::new(
             other,
             base_url.as_deref(),
-            config,
+            wire,
             timeout,
         )?)),
     }
@@ -194,26 +215,45 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_reports_that_its_adapter_is_missing() {
-        let config = ProviderConfig::default();
-        let err = build("bedrock", config, 10.0).unwrap_err();
-        assert!(matches!(err, ProviderError::Unconfigured(_)));
-        assert!(err.to_string().contains("Converse"), "got {err}");
+    fn bedrock_builds_or_names_the_missing_credential() {
+        // Without AWS credentials this cannot succeed, and the failure must name
+        // the variable rather than letting an unsigned request come back 403.
+        let config = config_from(json!({"providers": {"bedrock": {}}}));
+        match build("bedrock", &config, 10.0) {
+            Err(ProviderError::Unconfigured(message)) => {
+                assert!(
+                    message.contains("AWS_"),
+                    "expected a named credential variable, got: {message}"
+                );
+            }
+            Err(other) => panic!("expected Unconfigured, got {other:?}"),
+            Ok(_) => {
+                // Real AWS credentials are present in this environment.
+                assert!(std::env::var("AWS_ACCESS_KEY_ID").is_ok());
+            }
+        }
     }
 
     #[test]
     fn unknown_provider_name_is_rejected() {
-        let err = build("nope", ProviderConfig::default(), 10.0).unwrap_err();
-        assert!(err.to_string().contains("nope"));
+        let config = config_from(json!({}));
+        let err = build("nope", &config, 10.0).unwrap_err();
+        assert!(err.to_string().contains("nope"), "got {err}");
+    }
+
+    #[test]
+    fn a_provider_with_no_configuration_is_rejected_clearly() {
+        let config = config_from(json!({}));
+        let err = build("openrouter", &config, 10.0).unwrap_err();
+        assert!(err.to_string().contains("no configuration"), "got {err}");
     }
 
     #[test]
     fn registry_default_base_url_is_used_when_config_omits_it() {
-        let config = ProviderConfig {
-            api_key: Some("sk-test".into()),
-            ..Default::default()
-        };
-        let provider = build("openrouter", config, 10.0).expect("should build");
+        let config = config_from(json!({
+            "providers": {"openrouter": {"apiKey": "sk-test-not-real"}}
+        }));
+        let provider = build("openrouter", &config, 10.0).expect("should build");
         assert_eq!(provider.id(), "openrouter");
     }
 
