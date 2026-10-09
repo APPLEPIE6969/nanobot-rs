@@ -163,8 +163,11 @@ impl BedrockProvider {
             body["inferenceConfig"]["temperature"] = json!(temperature);
         }
         if !req.tools.is_empty() {
+            // `toolChoice` lives inside `toolConfig` here, not beside it, and
+            // takes the Converse object form rather than a bare string.
             body["toolConfig"] = json!({
-                "tools": req.tools.iter().map(tool_to_converse).collect::<Vec<_>>()
+                "tools": req.tools.iter().map(tool_to_converse).collect::<Vec<_>>(),
+                "toolChoice": { "auto": {} }
             });
         }
         body
@@ -423,10 +426,16 @@ pub(crate) fn messages_to_converse(messages: &[Message]) -> Vec<Value> {
                 ContentBlock::ToolResult {
                     tool_use_id,
                     content: result,
-                    ..
+                    is_error,
                 } => {
+                    // `status` is always sent here, unlike the Messages API's
+                    // `is_error`, which upstream omits when false.
                     content.push(json!({
-                        "toolResult": { "toolUseId": tool_use_id, "content": [{"text": result}] }
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "content": [{"text": result}],
+                            "status": if *is_error { "error" } else { "success" }
+                        }
                     }));
                 }
                 ContentBlock::Thinking { .. } => {}

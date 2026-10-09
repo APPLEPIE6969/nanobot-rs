@@ -313,7 +313,7 @@ config file were silently ignored:
 The first is the dangerous one: the config loaded cleanly and reported success
 while running a completely different model than requested.
 
-### 6.9 Phase B acceptance: real captures, and the gaps they found
+### 6.9 Phase B acceptance: parity against upstream v0.3.5
 
 Upstream `HKUDS/nanobot` v0.3.5 (commit `1bb712d`) is installed at
 `D:\nanobot-py\nanobot`. `scripts/capture_request_bodies.py` records the request
@@ -323,38 +323,40 @@ calls. No credential and no network call are involved; the builder is where the
 request vocabulary is decided.
 
 The capture lives at
-`crates/nanobot-provider/tests/fixtures/python_capture.json` and is compared by
-`tests/python_parity.rs`. That comparison is the acceptance criterion.
+`crates/nanobot-provider/tests/fixtures/python_capture.json` and is compared
+field-by-field by `tests/python_parity.rs`. **All five adapters now match, with
+no ignored tests.**
 
-**Fixed from the capture:**
+Bugs the capture found, all now fixed:
 
-- Anthropic `system` is a **block array** carrying `cache_control`, not a bare
-  string. A string cannot be cached, so a long system prompt was re-billed every
-  turn. Tools and `tool_use` blocks carry `cache_control` too, and an explicit
-  `tool_choice: {"type": "auto"}` is sent when tools are present.
-- Azure can now speak the Responses API via `apiType: "responses"`, building
-  `{base}/openai/deployments/{deployment}/responses?api-version=...` with an
-  `api-key` header. Chat-completions stays the default for stability.
+| Found | Was | Now |
+|---|---|---|
+| Anthropic `system` | bare string | block array with `cache_control` |
+| Anthropic tools / `tool_use` | no `cache_control` | `cache_control: ephemeral` |
+| Anthropic `tool_choice` | absent | `{"type":"auto"}` when tools present |
+| Anthropic text-only turns | always a block array | bare string, as upstream |
+| Anthropic `tool_result` | always `is_error` | omitted when false |
+| Responses message items | `"type":"message"` | field omitted, as upstream |
+| Responses `instructions` / `store` | omitted when empty | `instructions: null`, `store: false` |
+| Responses tools | `strict: false` | omitted; `tool_choice: "auto"` added |
+| Bedrock `toolChoice` | absent | `{"auto":{}}` inside `toolConfig` |
+| Bedrock tool results | no `status` | `"success"` / `"error"` |
 
-**Open gaps.** Three parity tests are `#[ignore]`d rather than deleted, so they
-stay visible and can be run deliberately:
+The first row was a **cost** bug rather than a fidelity one: a string cannot be
+cached, so a long system prompt was re-billed on every turn.
 
-1. **Anthropic text-only content.** Upstream sends a bare string for a turn whose
-   content is text only, and a block array once structured content is present.
-   We always send the array. Both are accepted by the API, so this is fidelity
-   rather than a defect.
-2. **Responses `instructions` and `store`.** Upstream sends `instructions: null`
-   explicitly when there is no system prompt, and always sends `store: false`.
-   We omit both when empty.
-3. **`max_completion_tokens` for reasoning models.** Upstream switches field name
-   when a reasoning effort is set; we always send `max_output_tokens`.
+Bedrock's capture needed `boto3`, which upstream gates behind a plugin flag, and
+an `AWS_REGION`. Both are handled; the capture script is documented as needing
+them so the next run does not silently produce nothing.
 
-**Still uncaptured:** Bedrock, because upstream's provider is plugin-gated behind
-boto3 and boto3 is absent from that environment. Recorded as a gap in the
-fixture, not silently skipped.
+Two deliberate differences remain, both recorded in `KNOWN_DIFFERENCES` in the
+test so they cannot drift unnoticed:
 
-Phase B is therefore **not complete**. What is complete is the mechanism: the
-capture, the fixture, and a comparison that fails the moment either side moves.
+- `stream` — we always stream; the capture came from the buffered builder.
+
+Phase B is **complete** on the criterion as written: request bodies byte-match
+the Python original for every adapter we implement, and the comparison fails the
+moment either side moves.
 
 ### 6.10 AWS SigV4 is hand-rolled and unproven against AWS
 

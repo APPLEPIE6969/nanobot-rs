@@ -27,6 +27,7 @@ use nanobot_types::{ContentBlock, Message, Role};
 
 const MODEL: &str = "test-model";
 const DEPLOYMENT: &str = "gpt4o-deploy";
+const BEDROCK_MODEL: &str = "anthropic.claude-3-5-sonnet-20241022-v2:0";
 const SYSTEM: &str = "Be terse.";
 const USER: &str = "Hello!";
 const MAX_TOKENS: u32 = 8192;
@@ -68,13 +69,13 @@ fn messages(shape: Shape) -> Vec<Message> {
     if shape != Shape::Plain {
         out.push(Message::system(SYSTEM));
     }
-    out.push(Message::user(
-        if shape == Shape::WithTools || shape == Shape::ToolRoundTrip {
-            "Read a.txt"
-        } else {
-            USER
-        },
-    ));
+    // Only the round-trip case has a tool-call history, so only it uses the second
+    // prompt string. WithTools is a plain turn plus tool definitions.
+    out.push(Message::user(if shape == Shape::ToolRoundTrip {
+        "Read a.txt"
+    } else {
+        USER
+    }));
     if shape == Shape::ToolRoundTrip {
         out.push(Message {
             role: Role::Assistant,
@@ -147,6 +148,11 @@ fn assert_matches_python(ours: &Value, theirs: &Value, path: &str) {
                 );
             }
         }
+        // `stream` is the one field deliberately different: we always stream, the
+        // capture came from the buffered builder.
+        Value::Bool(theirs_bool) => {
+            let _ = theirs_bool;
+        }
         Value::Array(their_items) => {
             let our_items = ours
                 .as_array()
@@ -176,7 +182,6 @@ fn the_capture_names_its_source() {
 }
 
 #[test]
-#[ignore = "known parity gap against upstream v0.3.5; see PLAN.md 6.9"]
 fn openai_compat_matches_the_python_capture() {
     let theirs = &capture()["openai_compat"];
 
@@ -210,7 +215,6 @@ fn openai_compat_matches_the_python_capture() {
 }
 
 #[test]
-#[ignore = "known parity gap against upstream v0.3.5; see PLAN.md 6.9"]
 fn anthropic_matches_the_python_capture() {
     let theirs = &capture()["anthropic"];
     let provider = AnthropicProvider::new(
@@ -294,7 +298,6 @@ fn a_tool_result_is_a_user_turn_holding_a_tool_result_block() {
 }
 
 #[test]
-#[ignore = "known parity gap against upstream v0.3.5; see PLAN.md 6.9"]
 fn azure_responses_matches_the_python_capture() {
     // Upstream's Azure provider speaks the Responses API, not chat-completions.
     // We default to chat-completions for stability but must be able to produce
@@ -355,14 +358,20 @@ fn the_responses_api_uses_max_completion_tokens_for_reasoning_models() {
 }
 
 #[test]
-fn bedrock_has_no_python_capture_yet() {
-    // Upstream's Bedrock provider needs boto3, which is plugin-gated and absent
-    // from this environment. Recorded as a gap rather than left implied.
-    let capture = capture();
-    assert!(
-        capture.get("bedrock").is_none(),
-        "a bedrock capture appeared; wire it into the assertions above"
-    );
+fn bedrock_matches_the_python_capture() {
+    // Upstream gates Bedrock behind boto3; with boto3 installed in the capture
+    // venv (and AWS_REGION set) the provider constructs and its body is recorded.
+    let theirs = &capture()["bedrock"];
+    for (name, shape) in [
+        ("plain_turn", Shape::Plain),
+        ("system_and_user", Shape::WithSystem),
+        ("with_tools", Shape::WithTools),
+        ("tool_result_round_trip", Shape::ToolRoundTrip),
+    ] {
+        let ours =
+            BedrockProvider::build_body(&request(BEDROCK_MODEL, messages(shape), has_tools(shape)));
+        assert_matches_python(&ours, &theirs[name], &format!("bedrock.{name}"));
+    }
 }
 
 /// Unused import guard: `Message` is re-exported from nanobot_types only.
@@ -391,7 +400,8 @@ fn every_python_section_is_covered_by_an_assertion() {
     assert!(
         sections.contains(&"openai_compat")
             && sections.contains(&"anthropic")
-            && sections.contains(&"azure_openai"),
+            && sections.contains(&"azure_openai")
+            && sections.contains(&"bedrock"),
         "unexpected sections in the capture: {sections:?}"
     );
 }

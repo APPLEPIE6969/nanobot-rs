@@ -184,18 +184,23 @@ impl OpenAiResponsesProvider {
         let mut body = json!({
             "model": req.model,
             "input": messages_to_responses(&req.messages),
+            // Sent explicitly, including as null. Upstream always includes the
+            // field, and omitting it makes a captured body drift from theirs.
+            "instructions": json!(if instructions.is_empty() { Value::Null } else { json!(instructions) }),
             "max_output_tokens": req.settings.max_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+            // We never want the service to retain a turn.
+            "store": false,
             "stream": true,
         });
 
-        if !instructions.is_empty() {
-            body["instructions"] = json!(instructions);
-        }
         if let Some(temperature) = req.settings.temperature {
             body["temperature"] = json!(temperature);
         }
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(req.tools.iter().map(tool_to_responses).collect());
+            // Explicit auto, matching upstream. The plain string form is what
+            // this endpoint uses; the object form belongs to the Messages API.
+            body["tool_choice"] = json!("auto");
         }
         body
     }
@@ -621,7 +626,8 @@ pub(crate) fn messages_to_responses(messages: &[Message]) -> Vec<Value> {
 fn push_item(items: &mut Vec<Value>, _kind: &str, role: &str, part: Value) {
     if let Some(last) = items.last_mut() {
         let same_role = last.get("role").and_then(Value::as_str) == Some(role);
-        let is_message = last.get("type").and_then(Value::as_str) == Some("message");
+        let is_message = last.get("type").and_then(Value::as_str) != Some("function_call")
+            && last.get("type").and_then(Value::as_str) != Some("function_call_output");
         if same_role && is_message {
             if let Some(Value::Array(parts)) = last.get_mut("content") {
                 parts.push(part);
@@ -629,8 +635,9 @@ fn push_item(items: &mut Vec<Value>, _kind: &str, role: &str, part: Value) {
             }
         }
     }
+    // No `type` field: upstream omits it for message items, and the endpoint
+    // infers "message" from the presence of `role`.
     items.push(json!({
-        "type": "message",
         "role": role,
         "content": [part],
     }));
@@ -643,7 +650,7 @@ fn tool_to_responses(tool: &ToolDefinition) -> Value {
         "name": tool.name,
         "description": tool.description,
         "parameters": tool.parameters,
-        "strict": false,
+        // `strict` is omitted rather than sent as false, matching upstream.
     })
 }
 
@@ -758,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_are_flat_with_a_strict_flag() {
+    fn tools_are_flat() {
         let mut req = CompletionRequest::simple("gpt-5", vec![Message::user("hi")]);
         req.tools = vec![ToolDefinition {
             name: "read_file".into(),
@@ -770,7 +777,12 @@ mod tests {
         assert_eq!(tool["type"], json!("function"));
         assert_eq!(tool["name"], json!("read_file"));
         assert!(tool["parameters"].is_object());
-        assert_eq!(tool["strict"], json!(false));
+        assert!(
+            tool.get("strict").is_none(),
+            "`strict` is omitted rather than sent as false, matching upstream"
+        );
+        // `tool_choice` is a sibling of `tools`, not a field of a tool.
+        assert_eq!(value["tool_choice"], json!("auto"));
         assert!(
             tool.get("function").is_none(),
             "the nested chat-completions shape is rejected here"

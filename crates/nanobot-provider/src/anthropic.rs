@@ -515,10 +515,54 @@ fn usage_from_anthropic(value: &Value) -> LlmUsage {
 }
 
 /// Converts our messages into the Messages API shape.
+/// Converts one message into the Messages API shape, or `None` to skip it.
+///
+/// A turn whose content is text only is sent as a bare string, matching upstream.
+/// The block array is only needed once something structured is present, and both
+/// forms are accepted by the API.
+fn turn_to_anthropic(message: &Message) -> Option<Value> {
+    // A tool result belongs to the user turn, not its own role.
+    let is_tool_result = message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
+    let role = if is_tool_result {
+        "user"
+    } else {
+        assistant_or_user(message.role)
+    };
+
+    let text_only = !message.content.is_empty()
+        && message
+            .content
+            .iter()
+            .all(|block| matches!(block, ContentBlock::Text { .. }));
+
+    let content = if text_only {
+        Value::String(message.text())
+    } else {
+        let blocks: Vec<Value> = message
+            .content
+            .iter()
+            .filter_map(block_to_anthropic)
+            .collect();
+        if blocks.is_empty() {
+            return None;
+        }
+        Value::Array(blocks)
+    };
+
+    Some(json!({ "role": role, "content": content }))
+}
+
+/// Converts our messages into the Messages API shape.
 ///
 /// `system` turns are dropped: they are lifted into the top-level field by
 /// [`AnthropicProvider::build_body`]. Tool results become `user` turns holding
 /// `tool_result` blocks, because this API has no tool role.
+///
+/// Consecutive same-role turns are merged, because the API rejects two adjacent
+/// `user` messages.
 pub(crate) fn messages_to_anthropic(messages: &[Message]) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
 
@@ -526,39 +570,31 @@ pub(crate) fn messages_to_anthropic(messages: &[Message]) -> Vec<Value> {
         if message.role == Role::System {
             continue;
         }
-
-        // A tool result belongs to the user turn, not its own role.
-        let is_tool_result = message
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
-        let role = if is_tool_result {
-            "user"
-        } else {
-            assistant_or_user(message.role)
+        let Some(turn) = turn_to_anthropic(message) else {
+            continue;
         };
 
-        let content: Vec<Value> = message
-            .content
-            .iter()
-            .filter_map(block_to_anthropic)
-            .collect();
-
-        if content.is_empty() {
-            continue;
-        }
-
-        // Consecutive turns with the same role must be merged; the API rejects
-        // two adjacent `user` messages.
-        if let Some(last) = out.last_mut() {
-            if last.get("role").and_then(Value::as_str) == Some(role) {
-                if let Some(Value::Array(existing)) = last.get_mut("content") {
-                    existing.extend(content);
+        let merges = out
+            .last()
+            .is_some_and(|last| last.get("role") == turn.get("role"));
+        if merges {
+            let incoming = turn.get("content").cloned();
+            let existing = out.last_mut().and_then(|t| t.get_mut("content"));
+            match (existing, incoming) {
+                (Some(Value::String(existing)), Some(Value::String(more))) => {
+                    existing.push_str(&more);
                     continue;
                 }
+                (Some(Value::Array(existing)), Some(Value::Array(more))) => {
+                    existing.extend(more);
+                    continue;
+                }
+                // Mixed forms cannot merge without reshaping the turn, so it is
+                // kept separate rather than silently rewritten.
+                _ => {}
             }
         }
-        out.push(json!({ "role": role, "content": content }));
+        out.push(turn);
     }
     out
 }
@@ -599,18 +635,26 @@ fn block_to_anthropic(block: &ContentBlock) -> Option<Value> {
                 })
         }
         ContentBlock::ToolUse { id, name, input } => Some(json!({
-            "type": "tool_use", "id": id, "name": name, "input": input
+            "type": "tool_use", "id": id, "name": name, "input": input,
+            // Marks the call as cacheable, matching upstream.
+            "cache_control": { "type": "ephemeral" }
         })),
         ContentBlock::ToolResult {
             tool_use_id,
             content,
             is_error,
-        } => Some(json!({
-            "type": "tool_result",
-            "tool_use_id": tool_use_id,
-            "content": content,
-            "is_error": is_error
-        })),
+        } => {
+            let mut block = json!({
+                "type": "tool_result",
+                "tool_use_id": tool_use_id,
+                "content": content
+            });
+            // Only sent when true: the API defaults to false, and upstream omits it.
+            if *is_error {
+                block["is_error"] = json!(true);
+            }
+            Some(block)
+        }
         // Thinking blocks are replayed so multi-turn reasoning stays coherent.
         // The signature is required for the API to accept the block.
         ContentBlock::Thinking {
@@ -762,7 +806,12 @@ mod tests {
         let messages = vec![Message::user("first"), Message::user("second")];
         let value = messages_to_anthropic(&messages);
         assert_eq!(value.len(), 1, "adjacent user turns must merge");
-        assert_eq!(value[0]["content"].as_array().unwrap().len(), 2);
+        // Text-only turns use the bare-string form, so merging concatenates.
+        assert_eq!(
+            value[0]["content"],
+            json!("firstsecond"),
+            "two text-only turns must merge into one string"
+        );
     }
     /// Folds events into a fresh turn state with a null sink.
     fn fold(events: &[Value]) -> TurnState {

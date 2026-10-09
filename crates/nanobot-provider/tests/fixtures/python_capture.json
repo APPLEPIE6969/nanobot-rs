@@ -6,8 +6,8 @@
     "calling the same request builder the live call path calls. No network call and",
     "no credential were involved; the builder is where the request vocabulary is decided.",
     "",
-    "This is the Phase B acceptance criterion: these are the bodies the Rust port must",
-    "match. Regenerate with D:\\nanobot-py\\nanobot\\scripts\\capture_request_bodies.py"
+    "Regenerate with D:\\nanobot-py\\nanobot\\scripts\\capture_request_bodies.py",
+    "(AWS_REGION must be set for the Bedrock capture)."
   ],
   "source": {
     "repo": "https://github.com/HKUDS/nanobot",
@@ -554,6 +554,175 @@
         }
       ],
       "tool_choice": "auto"
+    }
+  },
+  "bedrock": {
+    "_provider_class": "BedrockProvider",
+    "_builder": "_build_kwargs",
+    "plain_turn": {
+      "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "text": "Hello!"
+            }
+          ]
+        }
+      ],
+      "inferenceConfig": {
+        "maxTokens": 8192,
+        "temperature": 0.1
+      }
+    },
+    "system_and_user": {
+      "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "text": "Hello!"
+            }
+          ]
+        }
+      ],
+      "inferenceConfig": {
+        "maxTokens": 8192,
+        "temperature": 0.1
+      },
+      "system": [
+        {
+          "text": "Be terse."
+        }
+      ]
+    },
+    "with_tools": {
+      "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "text": "Hello!"
+            }
+          ]
+        }
+      ],
+      "inferenceConfig": {
+        "maxTokens": 8192,
+        "temperature": 0.1
+      },
+      "system": [
+        {
+          "text": "Be terse."
+        }
+      ],
+      "toolConfig": {
+        "tools": [
+          {
+            "toolSpec": {
+              "name": "read_file",
+              "inputSchema": {
+                "json": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                }
+              },
+              "description": "Read a file"
+            }
+          }
+        ],
+        "toolChoice": {
+          "auto": {}
+        }
+      }
+    },
+    "tool_result_round_trip": {
+      "modelId": "anthropic.claude-3-5-sonnet-20241022-v2:0",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "text": "Read a.txt"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "toolUse": {
+                "toolUseId": "call_1",
+                "name": "read_file",
+                "input": {
+                  "path": "a.txt"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "toolResult": {
+                "toolUseId": "call_1",
+                "content": [
+                  {
+                    "text": "ok"
+                  }
+                ],
+                "status": "success"
+              }
+            }
+          ]
+        }
+      ],
+      "inferenceConfig": {
+        "maxTokens": 8192,
+        "temperature": 0.1
+      },
+      "system": [
+        {
+          "text": "Be terse."
+        }
+      ],
+      "toolConfig": {
+        "tools": [
+          {
+            "toolSpec": {
+              "name": "read_file",
+              "inputSchema": {
+                "json": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                }
+              },
+              "description": "Read a file"
+            }
+          }
+        ],
+        "toolChoice": {
+          "auto": {}
+        }
+      }
     }
   }
 }

@@ -241,6 +241,9 @@ impl OpenAiCompatProvider {
         }
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(req.tools.iter().map(tool_to_openai).collect());
+            // Explicit auto, matching upstream. The API defaults to it, but a
+            // captured body has to match.
+            body["tool_choice"] = json!("auto");
         }
         // Providers that support the Responses-style knob read it from here;
         // those that do not ignore an unknown field.
