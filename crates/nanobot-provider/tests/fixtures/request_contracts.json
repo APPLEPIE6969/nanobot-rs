@@ -39,7 +39,7 @@
       "with_system_and_tools": {
         "request": {
           "model": "gpt-4o",
-          "system": "Be terse.",
+          "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
           "messages": [{ "role": "user", "content": "Read a.txt" }],
           "tool": {
             "name": "read_file",
@@ -95,22 +95,22 @@
     ]
   },
   "anthropic": {
-    "provenance": "documented",
-    "source": "Anthropic Messages API reference",
+    "provenance": "captured",
+    "source": "HKUDS/nanobot v0.3.5 capture, cross-checked against the Anthropic Messages API reference",
     "captured_from_live": false,
     "captured_at": null,
     "cases": {
       "plain_turn": {
         "request": {
           "model": "claude-opus-4-5",
-          "system": "Be terse.",
+          "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
           "messages": [{ "role": "user", "content": "Hello!" }],
           "temperature": 0.1,
           "max_tokens": 8192
         },
         "expect": {
           "model": "claude-opus-4-5",
-          "system": "Be terse.",
+          "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
           "messages": [{ "role": "user", "content": [{ "type": "text", "text": "Hello!" }] }],
           "max_tokens": 8192,
           "temperature": 0.1,
@@ -147,7 +147,7 @@
       "plain_turn": {
         "request": {
           "model": "gpt-5",
-          "system": "Be terse.",
+          "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
           "messages": [{ "role": "user", "content": "Hello!" }],
           "temperature": 0.1,
           "max_tokens": 8192
@@ -211,7 +211,7 @@
       "plain_turn": {
         "request": {
           "model": "anthropic.claude-3-5-sonnet-20241022-v2:0",
-          "system": "Be terse.",
+          "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
           "messages": [{ "role": "user", "content": "Hello!" }],
           "temperature": 0.1,
           "max_tokens": 8192

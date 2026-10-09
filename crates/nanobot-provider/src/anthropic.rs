@@ -139,7 +139,14 @@ impl AnthropicProvider {
         });
 
         if !system.is_empty() {
-            body["system"] = json!(system);
+            // A block array, not a bare string. The string form is accepted by
+            // the API but cannot carry `cache_control`, and upstream sends the
+            // cached form; matching it is what makes prompt caching work.
+            body["system"] = json!([{
+                "type": "text",
+                "text": system,
+                "cache_control": { "type": "ephemeral" }
+            }]);
         }
         if let Some(temperature) = req.settings.temperature {
             // Temperature and extended thinking are mutually exclusive on this API:
@@ -151,6 +158,9 @@ impl AnthropicProvider {
         }
         if !req.tools.is_empty() {
             body["tools"] = Value::Array(req.tools.iter().map(tool_to_anthropic).collect());
+            // Explicit auto, matching upstream. Without it the API defaults to
+            // `auto` anyway, but a captured body must match byte for byte.
+            body["tool_choice"] = json!({ "type": "auto" });
         }
         if let Some(extra) = self.config.extra_body.as_ref() {
             for (key, value) in extra {
@@ -620,6 +630,9 @@ fn tool_to_anthropic(tool: &ToolDefinition) -> Value {
         "description": tool.description,
         // The API names the schema `input_schema`, not `parameters`.
         "input_schema": tool.parameters,
+        // Marks the tool definition as cacheable, matching upstream so a long
+        // system prompt is not re-billed on every turn.
+        "cache_control": { "type": "ephemeral" },
     })
 }
 
@@ -661,10 +674,43 @@ mod tests {
     #[test]
     fn system_prompts_leave_the_message_list() {
         let value = body(vec![Message::system("be terse"), Message::user("hi")]);
-        assert_eq!(value["system"], json!("be terse"));
+        // A block array, not a bare string, so the prompt can be cacheable.
+        // Captured from upstream v0.3.5, which sends exactly this shape.
+        assert_eq!(
+            value["system"],
+            json!([{ "type": "text", "text": "be terse", "cache_control": { "type": "ephemeral" } }])
+        );
         let messages = value["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 1, "the system turn must not be a message");
         assert_eq!(messages[0]["role"], json!("user"));
+    }
+
+    #[test]
+    fn tools_carry_cache_control_and_an_explicit_auto_choice() {
+        // Matches the upstream capture: without `cache_control` a long system
+        // prompt is re-billed every turn, and the byte comparison in the
+        // contract fixture would drift.
+        let mut req = CompletionRequest::simple("m", vec![Message::user("hi")]);
+        req.tools = vec![ToolDefinition {
+            name: "read_file".into(),
+            description: "Read a file".into(),
+            parameters: json!({"type": "object"}),
+        }];
+        let value = provider().build_body(&req);
+        assert_eq!(
+            value["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(value["tool_choice"], json!({"type": "auto"}));
+    }
+
+    #[test]
+    fn no_tool_choice_is_sent_when_there_are_no_tools() {
+        let value = body(vec![Message::user("hi")]);
+        assert!(
+            value.get("tool_choice").is_none(),
+            "tool_choice without tools is rejected by the API"
+        );
     }
 
     #[test]

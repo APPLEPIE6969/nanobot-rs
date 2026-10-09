@@ -93,13 +93,17 @@ pub fn build(name: &str, config: &Config, timeout: f64) -> Result<SharedProvider
     // OpenAI's own newer models are reached: the registry name stays `openai`,
     // but the request vocabulary is the Responses API rather than
     // chat-completions.
+    //
+    // Azure defaults to chat-completions deliberately. It is the more widely
+    // supported surface there, and a user on a model that requires Responses can
+    // opt in with the same `apiType` key rather than being switched across by
+    // default.
     if wire.api_type == "responses" {
-        return Ok(Arc::new(OpenAiResponsesProvider::new(
-            spec.name,
-            base_url.as_deref(),
-            wire,
-            timeout,
-        )?));
+        return Ok(Arc::new(if spec.name == "azure_openai" {
+            OpenAiResponsesProvider::azure(spec.name, base_url.as_deref(), wire, timeout)?
+        } else {
+            OpenAiResponsesProvider::new(spec.name, base_url.as_deref(), wire, timeout)?
+        }));
     }
 
     match spec.name {

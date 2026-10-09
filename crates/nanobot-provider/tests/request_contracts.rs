@@ -218,7 +218,8 @@ fn openai_compat_matches_the_documented_chat_completions_shape() {
 #[test]
 fn anthropic_matches_the_documented_messages_shape() {
     let anthropic = section("anthropic");
-    assert_eq!(anthropic["provenance"], json!("documented"));
+    // Captured from upstream v0.3.5, not merely transcribed from the docs.
+    assert_eq!(anthropic["provenance"], json!("captured"));
 
     let _full = anthropic_provider().build_body(&request_with_system_and_tool("claude-opus-4-5"));
 

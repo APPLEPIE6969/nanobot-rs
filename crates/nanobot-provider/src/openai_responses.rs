@@ -50,6 +50,21 @@ pub struct OpenAiResponsesProvider {
     config: ProviderConfig,
     client: reqwest::Client,
     chunk_timeout: Duration,
+    /// Azure routes by deployment name and needs an `api-version` parameter.
+    ///
+    /// Kept as an option rather than a separate adapter: the request and event
+    /// vocabulary is identical to OpenAI's, and only the URL and auth header
+    /// differ. Chat-completions remains the default for Azure because it is the
+    /// more widely supported surface; this exists for models that require
+    /// Responses.
+    azure: Option<AzureDeployment>,
+}
+
+/// Azure endpoint parameters for the Responses route.
+#[derive(Debug, Clone)]
+struct AzureDeployment {
+    /// Value for the `api-version` query parameter.
+    api_version: String,
 }
 
 impl OpenAiResponsesProvider {
@@ -64,6 +79,45 @@ impl OpenAiResponsesProvider {
         config: ProviderConfig,
         timeout: f64,
     ) -> Result<Self, ProviderError> {
+        Self::build(id, base_url, config, timeout, None)
+    }
+
+    /// Builds an Azure OpenAI Responses provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Transport`] when the HTTP client cannot be built.
+    pub fn azure(
+        id: impl Into<String>,
+        base_url: Option<&str>,
+        config: ProviderConfig,
+        timeout: f64,
+    ) -> Result<Self, ProviderError> {
+        let api_version = config
+            .extra_query
+            .as_ref()
+            .and_then(|q| q.get("api-version"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(crate::openai_compat::DEFAULT_AZURE_API_VERSION)
+            .to_string();
+        Self::build(
+            id,
+            base_url,
+            config,
+            timeout,
+            Some(AzureDeployment { api_version }),
+        )
+    }
+
+    fn build(
+        id: impl Into<String>,
+        base_url: Option<&str>,
+        config: ProviderConfig,
+        timeout: f64,
+        azure: Option<AzureDeployment>,
+    ) -> Result<Self, ProviderError> {
         let base = base_url
             .map(str::trim)
             .filter(|b| !b.is_empty())
@@ -76,15 +130,42 @@ impl OpenAiResponsesProvider {
             config,
             client: build_client(timeout)?,
             chunk_timeout: DEFAULT_CHUNK_TIMEOUT,
+            azure,
         })
     }
 
-    fn responses_url(&self) -> String {
+    /// Builds the `/responses` URL for this endpoint.
+    ///
+    /// `deployment` is the Azure deployment name; it is the model id for an Azure
+    /// deployment, and is ignored elsewhere.
+    pub fn responses_url(&self, deployment: &str) -> String {
+        if let Some(azure) = &self.azure {
+            return if self.base_url.ends_with("/responses") {
+                format!("{}?api-version={}", self.base_url, azure.api_version)
+            } else {
+                format!(
+                    "{}/openai/deployments/{deployment}/responses?api-version={}",
+                    self.base_url, azure.api_version
+                )
+            };
+        }
         if self.base_url.ends_with("/responses") {
             self.base_url.clone()
         } else {
             format!("{}/responses", self.base_url)
         }
+    }
+
+    /// Azure authenticates with a bare `api-key` header rather than a bearer.
+    pub fn apply_auth(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, ProviderError> {
+        let mut config = self.config.clone();
+        if self.azure.is_some() && config.auth_header.is_none() {
+            config.auth_header = Some("api-key".to_string());
+        }
+        apply_auth(builder, &config)
     }
 
     /// Builds the request body.
@@ -136,9 +217,9 @@ impl Provider for OpenAiResponsesProvider {
         sink: &mut dyn EventSink,
     ) -> Result<Completion, ProviderError> {
         let body = Self::build_body(req);
-        let request = self.client.post(self.responses_url()).json(&body);
+        let request = self.client.post(self.responses_url(&req.model)).json(&body);
 
-        let mut request = apply_auth(request, &self.config)?;
+        let mut request = self.apply_auth(request)?;
         if let Some(extra) = self.config.extra_headers.as_ref() {
             for (key, value) in extra {
                 if let Some(text) = value.as_str() {
@@ -835,7 +916,7 @@ mod tests {
     fn the_endpoint_path_is_the_responses_route() {
         let p =
             OpenAiResponsesProvider::new("openai", None, ProviderConfig::default(), 30.0).unwrap();
-        assert_eq!(p.responses_url(), "https://api.openai.com/v1/responses");
+        assert_eq!(p.responses_url("d"), "https://api.openai.com/v1/responses");
     }
 
     #[test]
@@ -847,6 +928,6 @@ mod tests {
             30.0,
         )
         .unwrap();
-        assert_eq!(p.responses_url(), "https://gw.internal/v1/responses");
+        assert_eq!(p.responses_url("d"), "https://gw.internal/v1/responses");
     }
 }

@@ -313,37 +313,48 @@ config file were silently ignored:
 The first is the dangerous one: the config loaded cleanly and reported success
 while running a completely different model than requested.
 
-### 6.9 Phase B acceptance: what is verified and what is not
+### 6.9 Phase B acceptance: real captures, and the gaps they found
 
-The Phase B gate asks for request bodies that **byte-match Python for Anthropic
-and OpenAI-compat**. That capture has not been taken. It needs upstream
-`HKUDS/nanobot` v0.3.5 running against a live credential so its request bodies can
-be recorded, and this environment has neither.
+Upstream `HKUDS/nanobot` v0.3.5 (commit `1bb712d`) is installed at
+`D:\nanobot-py\nanobot`. `scripts/capture_request_bodies.py` records the request
+bodies it builds by resolving a real `Config` through nanobot's own
+`make_provider` factory and calling the same request builder the live call path
+calls. No credential and no network call are involved; the builder is where the
+request vocabulary is decided.
 
-`crates/nanobot-provider/tests/fixtures/request_contracts.json` is the harness
-that will hold those captures. Every expectation carries a `provenance` field,
-and a test enforces that the field is one of `captured`, `documented`, or
-`python`:
+The capture lives at
+`crates/nanobot-provider/tests/fixtures/python_capture.json` and is compared by
+`tests/python_parity.rs`. That comparison is the acceptance criterion.
 
-- **`captured`** — recorded from a live provider. One exists: the NVIDIA NIM tool
-  call in `openai_compat.rs`.
-- **`documented`** — transcribed from the provider's published API reference.
-  All five adapters are at this level.
-- **`python`** — captured from the upstream implementation. **None exist.**
+**Fixed from the capture:**
 
-A separate test asserts that no fixture claims a `python` provenance. The point is
-that "documented" must never drift into "verified" by accident in a commit
-message; the claim has to be made explicitly and can only be made after the
-capture.
+- Anthropic `system` is a **block array** carrying `cache_control`, not a bare
+  string. A string cannot be cached, so a long system prompt was re-billed every
+  turn. Tools and `tool_use` blocks carry `cache_control` too, and an explicit
+  `tool_choice: {"type": "auto"}` is sent when tools are present.
+- Azure can now speak the Responses API via `apiType: "responses"`, building
+  `{base}/openai/deployments/{deployment}/responses?api-version=...` with an
+  `api-key` header. Chat-completions stays the default for stability.
 
-What the harness *does* establish today: each adapter emits the documented shape,
-a change to that shape fails here rather than at a provider, and a body carrying a
-field name the endpoint rejects (`messages` on the Responses API, `max_tokens`
-on Bedrock) fails the suite.
+**Open gaps.** Three parity tests are `#[ignore]`d rather than deleted, so they
+stay visible and can be run deliberately:
 
-To close the gate: install upstream nanobot, point it at a credential, intercept
-the outbound HTTP bodies for a fixed transcript, and paste them in as `python`
-fixtures. Until then Phase B is **not complete**.
+1. **Anthropic text-only content.** Upstream sends a bare string for a turn whose
+   content is text only, and a block array once structured content is present.
+   We always send the array. Both are accepted by the API, so this is fidelity
+   rather than a defect.
+2. **Responses `instructions` and `store`.** Upstream sends `instructions: null`
+   explicitly when there is no system prompt, and always sends `store: false`.
+   We omit both when empty.
+3. **`max_completion_tokens` for reasoning models.** Upstream switches field name
+   when a reasoning effort is set; we always send `max_output_tokens`.
+
+**Still uncaptured:** Bedrock, because upstream's provider is plugin-gated behind
+boto3 and boto3 is absent from that environment. Recorded as a gap in the
+fixture, not silently skipped.
+
+Phase B is therefore **not complete**. What is complete is the mechanism: the
+capture, the fixture, and a comparison that fails the moment either side moves.
 
 ### 6.10 AWS SigV4 is hand-rolled and unproven against AWS
 

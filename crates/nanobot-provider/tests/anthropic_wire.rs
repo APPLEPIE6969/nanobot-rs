@@ -161,7 +161,16 @@ async fn the_system_prompt_is_a_top_level_field_and_never_becomes_a_message() {
     let guard = captured.lock().expect("capture lock");
     let body: serde_json::Value =
         serde_json::from_str(guard.body.trim()).expect("body should be JSON");
-    assert_eq!(body["system"], serde_json::json!("be terse"));
+    // A block array, so the system prompt can be cacheable. Captured from
+    // upstream v0.3.5, which sends this shape rather than a bare string.
+    assert_eq!(
+        body["system"],
+        serde_json::json!([{
+            "type": "text",
+            "text": "be terse",
+            "cache_control": { "type": "ephemeral" }
+        }])
+    );
     let messages = body["messages"].as_array().expect("messages array");
     assert!(
         !messages
