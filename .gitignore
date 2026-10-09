@@ -1,0 +1,28 @@
+# Local agent instructions — personal, not shared with the repo.
+/CLAUDE.md
+
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Cargo lockfile: this is an application, not a library. Commit Cargo.lock.
+# (Uncomment if this ever becomes a library crate.)
+# Cargo.lock
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+
+# Logs and runtime data
+*.log
+/logs/
+
+# Editor / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

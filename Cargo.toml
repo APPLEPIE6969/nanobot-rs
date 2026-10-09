@@ -1,0 +1,77 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nanobot-types",
+    "crates/nanobot-config",
+    "crates/nanobot-bus",
+    "crates/nanobot-provider",
+    "crates/nanobot-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["nanobot-rs contributors"]
+repository = "https://github.com/your-org/nanobot-rs"
+
+[workspace.dependencies]
+# Internal
+nanobot-types = { path = "crates/nanobot-types" }
+nanobot-config = { path = "crates/nanobot-config" }
+nanobot-bus = { path = "crates/nanobot-bus" }
+nanobot-provider = { path = "crates/nanobot-provider" }
+
+# Async
+tokio = { version = "1.44", features = ["full"] }
+tokio-util = "0.7"
+futures = "0.3"
+async-trait = "0.1"
+
+# HTTP
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "stream",
+    "gzip",
+    "rustls-tls",
+] }
+eventsource-stream = "0.2"
+
+# Serde
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+
+# Config
+dirs = "6.0"
+# .env loading. Parses the format correctly instead of hand-rolling quoting rules,
+# and adds nothing measurable to idle RSS.
+dotenvy = "0.15"
+
+# Errors
+thiserror = "2.0"
+anyhow = "1.0"
+
+# CLI
+clap = { version = "4.5", features = ["derive", "env"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+# Time
+chrono = { version = "0.4", features = ["serde", "clock"] }
+chrono-tz = "0.10"
+
+# IDs
+uuid = { version = "1.11", features = ["v4", "serde"] }
+
+# Testing
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
