@@ -36,7 +36,34 @@ pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     /// Deadline for the gap between two SSE chunks.
     chunk_timeout: std::time::Duration,
+    /// How the request URL and auth header are formed.
+    endpoint: Endpoint,
 }
+
+/// Which request surface a provider speaks.
+///
+/// Most of the registry is the same wire shape with a different base URL, so this
+/// stays small on purpose. Only genuine differences belong here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Endpoint {
+    /// `{base}/chat/completions`, authenticated with `Authorization: Bearer`.
+    ChatCompletions,
+    /// Azure OpenAI: `{base}/openai/deployments/{deployment}/chat/completions`
+    /// with an `api-version` query parameter and a bare `api-key` header.
+    ///
+    /// Azure is otherwise wire-identical, so it reuses this adapter's parser
+    /// rather than duplicating it.
+    AzureDeployment {
+        /// Query value for `api-version`, taken from `extraQuery` when set.
+        api_version: String,
+    },
+}
+
+/// Azure's API version used when config does not pin one.
+///
+/// Pinned rather than "latest" so a request written today keeps working after
+/// Azure changes its defaults. Override with `extraQuery.api-version`.
+pub const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
 
 impl std::fmt::Debug for OpenAiCompatProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -80,6 +107,58 @@ impl OpenAiCompatProvider {
         timeout: f64,
         chunk_timeout: std::time::Duration,
     ) -> Result<Self, ProviderError> {
+        Self::build(
+            id,
+            base_url,
+            config,
+            timeout,
+            chunk_timeout,
+            Endpoint::ChatCompletions,
+        )
+    }
+
+    /// Builds an Azure OpenAI provider.
+    ///
+    /// Azure speaks the chat-completions shape, so this returns the same adapter
+    /// configured with the deployment URL and `api-key` auth rather than a second
+    /// parser. The deployment name is the model, which is Azure's own convention.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Transport`] when the HTTP client cannot be built.
+    pub fn azure(
+        id: impl Into<String>,
+        base_url: Option<&str>,
+        config: ProviderConfig,
+        timeout: f64,
+    ) -> Result<Self, ProviderError> {
+        let api_version = config
+            .extra_query
+            .as_ref()
+            .and_then(|q| q.get("api-version"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .unwrap_or(DEFAULT_AZURE_API_VERSION)
+            .to_string();
+        Self::build(
+            id,
+            base_url,
+            config,
+            timeout,
+            crate::http::DEFAULT_CHUNK_TIMEOUT,
+            Endpoint::AzureDeployment { api_version },
+        )
+    }
+
+    fn build(
+        id: impl Into<String>,
+        base_url: Option<&str>,
+        config: ProviderConfig,
+        timeout: f64,
+        chunk_timeout: std::time::Duration,
+        endpoint: Endpoint,
+    ) -> Result<Self, ProviderError> {
         let base = base_url
             .map(str::trim)
             .filter(|b| !b.is_empty())
@@ -92,19 +171,50 @@ impl OpenAiCompatProvider {
             config,
             client: build_client(timeout)?,
             chunk_timeout,
+            endpoint,
         })
     }
 
-    /// Builds the `/chat/completions` URL.
+    /// Builds the completions URL for this endpoint.
     ///
     /// Some gateways mount the endpoint at the base URL itself, so a base that
     /// already ends in the path is used verbatim.
-    fn completions_url(&self) -> String {
-        if self.base_url.ends_with("/chat/completions") {
-            self.base_url.clone()
-        } else {
-            format!("{}/chat/completions", self.base_url)
+    fn completions_url(&self, deployment: &str) -> String {
+        match &self.endpoint {
+            Endpoint::ChatCompletions => {
+                if self.base_url.ends_with("/chat/completions") {
+                    self.base_url.clone()
+                } else {
+                    format!("{}/chat/completions", self.base_url)
+                }
+            }
+            Endpoint::AzureDeployment { api_version } => {
+                if self.base_url.ends_with("/chat/completions") {
+                    format!("{}?api-version={api_version}", self.base_url)
+                } else {
+                    format!(
+                        "{}/openai/deployments/{}/chat/completions?api-version={api_version}",
+                        self.base_url, deployment
+                    )
+                }
+            }
         }
+    }
+
+    /// Azure authenticates with a bare `api-key` header rather than a bearer.
+    ///
+    /// Set explicitly here rather than inferred from the URL, so a self-hosted
+    /// proxy named `azure-gateway` still gets a bearer token.
+    fn apply_auth(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, ProviderError> {
+        let mut config = self.config.clone();
+        if config.auth_header.is_none() && matches!(self.endpoint, Endpoint::AzureDeployment { .. })
+        {
+            config.auth_header = Some("api-key".to_string());
+        }
+        apply_auth(builder, &config)
     }
 
     /// Serialises the request body.
@@ -334,10 +444,11 @@ impl Provider for OpenAiCompatProvider {
         req: &CompletionRequest,
         sink: &mut dyn EventSink,
     ) -> Result<Completion, ProviderError> {
-        let url = self.completions_url();
+        let url = self.completions_url(&req.model);
         let body = Self::build_body(req, self.config.extra_body.as_ref(), true);
         let builder = self.client.post(&url).json(&body);
-        let response = apply_auth(builder, &self.config)?
+        let response = self
+            .apply_auth(builder)?
             .send()
             .await
             .map_err(|e| classify_send_error(&e))?;
@@ -502,7 +613,7 @@ mod tests {
     #[test]
     fn url_appends_chat_completions_to_a_base() {
         assert_eq!(
-            provider("https://api.openrouter.ai/api/v1").completions_url(),
+            provider("https://api.openrouter.ai/api/v1").completions_url("m"),
             "https://api.openrouter.ai/api/v1/chat/completions"
         );
     }
@@ -511,7 +622,7 @@ mod tests {
     fn url_leaves_an_already_complete_endpoint_alone() {
         let p = provider("https://gw.example/v1/chat/completions");
         assert_eq!(
-            p.completions_url(),
+            p.completions_url("m"),
             "https://gw.example/v1/chat/completions"
         );
     }
@@ -520,7 +631,7 @@ mod tests {
     fn trailing_slash_does_not_double_up() {
         let p = provider("https://gw.example/v1/");
         assert_eq!(
-            p.completions_url(),
+            p.completions_url("m"),
             "https://gw.example/v1/chat/completions"
         );
     }
@@ -933,5 +1044,180 @@ mod tests {
         // The caller must still know to run the tool; that override lives in
         // `Provider::complete`, which sets ToolUse whenever `tool_calls` is set.
         assert!(!calls.is_empty());
+    }
+
+    #[test]
+    fn azure_builds_a_deployment_url_with_the_api_version() {
+        // Azure routes by deployment name rather than a `model` field, and
+        // rejects the request without the api-version query parameter.
+        let p = OpenAiCompatProvider::azure(
+            "azure_openai",
+            Some("https://acme.openai.azure.com"),
+            ProviderConfig::default(),
+            30.0,
+        )
+        .unwrap();
+        assert_eq!(
+            p.completions_url("gpt4o-deployment"),
+            "https://acme.openai.azure.com/openai/deployments/gpt4o-deployment/chat/completions?api-version=2024-10-21"
+        );
+    }
+
+    #[test]
+    fn azure_honours_a_pinned_api_version() {
+        let mut config = ProviderConfig::default();
+        config
+            .extra_query
+            .get_or_insert_with(Default::default)
+            .insert("api-version".into(), json!("2025-01-01-preview"));
+        let p = OpenAiCompatProvider::azure(
+            "azure_openai",
+            Some("https://a.openai.azure.com"),
+            config,
+            30.0,
+        )
+        .unwrap();
+        assert!(
+            p.completions_url("d")
+                .ends_with("api-version=2025-01-01-preview"),
+            "a pinned api-version must win over the default"
+        );
+    }
+
+    #[test]
+    fn azure_tolerates_a_trailing_slash_on_the_base() {
+        let p = OpenAiCompatProvider::azure(
+            "azure_openai",
+            Some("https://a.openai.azure.com/"),
+            ProviderConfig::default(),
+            30.0,
+        )
+        .unwrap();
+        assert!(
+            !p.completions_url("d").contains("com//"),
+            "base must be normalised: {}",
+            p.completions_url("d")
+        );
+    }
+
+    #[test]
+    fn azure_respects_a_base_that_already_points_at_the_endpoint() {
+        let p = OpenAiCompatProvider::azure(
+            "azure_openai",
+            Some("https://a.openai.azure.com/openai/deployments/d/chat/completions"),
+            ProviderConfig::default(),
+            30.0,
+        )
+        .unwrap();
+        let url = p.completions_url("ignored");
+        assert!(
+            !url.contains("deployments/d/deployments"),
+            "the deployment must not be inserted twice: {url}"
+        );
+        assert!(
+            url.contains("api-version="),
+            "api-version must survive: {url}"
+        );
+    }
+
+    #[test]
+    fn azure_sends_a_bare_api_key_header_and_never_a_bearer() {
+        let config = ProviderConfig {
+            api_key: Some("azure-secret-test-not-real".into()),
+            api_base: Some("https://acme.openai.azure.com".into()),
+            ..Default::default()
+        };
+        let p = OpenAiCompatProvider::azure("azure_openai", None, config, 30.0).unwrap();
+        let built = p
+            .apply_auth(p.client.post("https://example.invalid"))
+            .unwrap()
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            built.headers().get("api-key").expect("api-key header"),
+            "azure-secret-test-not-real"
+        );
+        assert!(
+            built.headers().get("authorization").is_none(),
+            "Azure rejects a Bearer prefix on this header"
+        );
+    }
+
+    #[test]
+    fn azure_gets_an_api_key_header_even_when_no_url_mentions_azure() {
+        // The endpoint decides, not the string. A vanity domain previously fell
+        // back to a bearer token and failed with a 401.
+        let config = ProviderConfig {
+            api_key: Some("k".into()),
+            api_base: Some("https://llm.corp.example.net".into()),
+            ..Default::default()
+        };
+        let p = OpenAiCompatProvider::azure("azure_openai", None, config, 30.0).unwrap();
+        let built = p
+            .apply_auth(p.client.post("https://example.invalid"))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(built.headers().get("api-key").is_some());
+        assert!(built.headers().get("authorization").is_none());
+    }
+
+    #[test]
+    fn an_explicit_auth_header_overrides_the_azure_guess() {
+        // A self-hosted proxy named `azure-gateway` speaks bearer auth. Inferring
+        // the header from the URL gave it an `api-key` header and a 401.
+        let mut config = ProviderConfig {
+            api_key: Some("k".into()),
+            api_base: Some("https://azure-gateway.internal/v1".into()),
+            ..Default::default()
+        };
+        // With no explicit header, the legacy URL heuristic still applies.
+        let guessed = OpenAiCompatProvider::new("custom", None, config.clone(), 30.0).unwrap();
+        let built = guessed
+            .apply_auth(guessed.client.post("https://example.invalid"))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(built.headers().get("api-key").is_some());
+
+        // Setting it explicitly to bearer must win.
+        config.auth_header = Some("authorization".into());
+        let explicit = OpenAiCompatProvider::new("custom", None, config, 30.0).unwrap();
+        let built = explicit
+            .apply_auth(explicit.client.post("https://example.invalid"))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(built.headers().get("authorization").unwrap(), "Bearer k");
+        assert!(built.headers().get("api-key").is_none());
+    }
+
+    #[test]
+    fn a_normal_gateway_still_uses_a_bearer_token() {
+        let config = ProviderConfig {
+            api_key: Some("k".into()),
+            ..Default::default()
+        };
+        let p = OpenAiCompatProvider::new("deepseek", None, config, 30.0).unwrap();
+        let built = p
+            .apply_auth(p.client.post("https://example.invalid"))
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            built.headers().get("authorization").unwrap(),
+            "Bearer k",
+            "the default path must not regress"
+        );
+    }
+
+    #[test]
+    fn azure_still_sends_the_openai_shaped_body() {
+        // Azure is chat-completions on the wire, so it shares the body builder.
+        let req = CompletionRequest::simple("deployment-name", vec![Message::user("hi")]);
+        let body = OpenAiCompatProvider::build_body(&req, None, true);
+        assert_eq!(body["model"], json!("deployment-name"));
+        assert!(body["messages"].is_array());
     }
 }

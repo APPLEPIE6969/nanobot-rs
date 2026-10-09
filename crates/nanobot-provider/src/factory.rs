@@ -8,7 +8,7 @@ use std::sync::Arc;
 use nanobot_config::{Config, ProviderConfig, ProviderSpec};
 use nanobot_types::ProviderError;
 
-use crate::{AnthropicProvider, OpenAiCompatProvider, SharedProvider};
+use crate::{AnthropicProvider, OpenAiCompatProvider, OpenAiResponsesProvider, SharedProvider};
 
 /// Resolves the provider for `model` and builds the adapter.
 ///
@@ -65,6 +65,19 @@ pub fn build(
         .clone()
         .or_else(|| spec.default_api_base.map(str::to_string));
 
+    // An explicit `apiType` wins over the default for this provider. This is how
+    // OpenAI's own newer models are reached: the registry name stays `openai`,
+    // but the request vocabulary is the Responses API rather than
+    // chat-completions.
+    if config.api_type == "responses" {
+        return Ok(Arc::new(OpenAiResponsesProvider::new(
+            spec.name,
+            base_url.as_deref(),
+            config,
+            timeout,
+        )?));
+    }
+
     match spec.name {
         // Native Messages API: `x-api-key`, a required version header, a
         // top-level `system` field, and `input_schema` for tools. Not
@@ -81,6 +94,15 @@ pub fn build(
         "bedrock" => Err(ProviderError::Unconfigured(
             "AWS Bedrock needs its own Converse adapter; not implemented yet".into(),
         )),
+        // Azure speaks chat-completions but routes by deployment name and uses an
+        // `api-key` header, so it needs the URL and auth shaped differently.
+        // Same parser, different endpoint.
+        "azure_openai" => Ok(Arc::new(OpenAiCompatProvider::azure(
+            spec.name,
+            base_url.as_deref(),
+            config,
+            timeout,
+        )?)),
         other => Ok(Arc::new(OpenAiCompatProvider::new(
             other,
             base_url.as_deref(),

@@ -25,11 +25,13 @@ pub mod anthropic;
 pub mod factory;
 pub mod http;
 pub mod openai_compat;
+pub mod openai_responses;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;
 pub use factory::{build, resolve};
 pub use openai_compat::OpenAiCompatProvider;
+pub use openai_responses::OpenAiResponsesProvider;
 
 /// Generation parameters for one request.
 ///

@@ -584,6 +584,19 @@ pub struct ProviderConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub extra_query: Option<Map<String, Value>>,
+    /// Header name for the API key, instead of `Authorization: Bearer`.
+    ///
+    /// Azure OpenAI authenticates with a bare `api-key` header. Setting this
+    /// explicitly replaces a heuristic that guessed from whether the base URL
+    /// contained "azure" — which silently picked the wrong header for a
+    /// self-hosted proxy named `azure-gateway`, and the bearer header for a real
+    /// Azure endpoint behind a vanity domain.
+    #[serde(
+        default,
+        alias = "auth_header",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auth_header: Option<String>,
     /// Explicit HTTP proxy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
@@ -616,6 +629,7 @@ impl Default for ProviderConfig {
             extra_headers: None,
             extra_body: None,
             extra_query: None,
+            auth_header: None,
             proxy: None,
             thinking_style: None,
         }

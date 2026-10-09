@@ -68,6 +68,23 @@ pub fn build_client(timeout: f64) -> Result<Client, ProviderError> {
         .map_err(|e| ProviderError::Transport(e.to_string()))
 }
 
+/// Whether a config looks like it points at Azure, for the auth fallback.
+///
+/// Only consulted when `authHeader` is unset. A URL or display name containing
+/// "azure" is the signal, which is why the explicit field exists.
+fn looks_like_azure(config: &ProviderConfig) -> bool {
+    config
+        .api_base
+        .as_deref()
+        .unwrap_or_default()
+        .contains("azure")
+        || config
+            .display_name
+            .as_deref()
+            .unwrap_or_default()
+            .contains("azure")
+}
+
 /// Applies authentication and configured headers to a request builder.
 ///
 /// `apiKey` is written to the header map only. It is never logged, never placed
@@ -80,27 +97,28 @@ pub fn apply_auth(
     let mut builder = builder;
 
     if let Some(key) = config.api_key.as_deref().filter(|k| !k.trim().is_empty()) {
-        // Almost every OpenAI-compatible gateway uses a bearer token, but some
-        // (notably OpenAI's own Azure-style endpoints) use an `api-key` header.
-        let header_name: HeaderName = if config
-            .api_base
+        // Almost every OpenAI-compatible gateway uses a bearer token. Azure
+        // OpenAI uses a bare `api-key` header instead, and can be told so
+        // explicitly rather than by guessing from the URL.
+        let explicit = config
+            .auth_header
             .as_deref()
-            .unwrap_or_default()
-            .contains("azure")
-            || config
-                .display_name
-                .as_deref()
-                .unwrap_or_default()
-                .contains("azure")
-        {
-            HeaderName::from_static("api-key")
-        } else {
-            AUTHORIZATION
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        let header_name: HeaderName = match explicit {
+            Some(name) => HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+                ProviderError::Unconfigured(format!("invalid header name '{name}'"))
+            })?,
+            // Legacy fallback for configs written before `authHeader` existed.
+            None if looks_like_azure(config) => HeaderName::from_static("api-key"),
+            None => AUTHORIZATION,
         };
         let mut value = HeaderValue::from_str(key).map_err(|_| {
             // Deliberately does not include the key.
             ProviderError::Unconfigured("apiKey contains characters invalid in a header".into())
         })?;
+        // A `Bearer ` prefix belongs only to the Authorization header. Prefixing
+        // an `api-key` header makes Azure reject the request.
         if header_name == AUTHORIZATION {
             value = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
                 ProviderError::Unconfigured("apiKey is not a valid bearer token".into())
