@@ -11,16 +11,23 @@ Current state as of `bcb7642`. Read this first; `PLAN.md` has the full plan and
 |---|---|
 | A - types, config, bus | done |
 | B - providers | done (code) |
-| C - tools + agent loop | **in progress** |
-| D - gateway + channels | not started |
+| C - tools + agent loop | **done** |
+| D - gateway + channels | **next** |
 | E+ - API, service, MCP, cron, UI | not started |
 
-**Phase C next piece: `AgentLoop`.** Everything it depends on now exists — the
-bus contracts, session-key derivation, `SessionStore`, the runner, a real tool
-registry. What is missing is the layer that connects them.
+**Next piece: the gateway.** `AgentLoop` is in place and the CLI runs through
+it, so a turn can now start from an inbound message and produce an outbound
+reply with history. What is missing is the composition root: accept inbound
+from a channel, drive `AgentLoop`, publish outbound.
 
-A turn from a channel needs to: resolve the session key → load a replay window →
-run → append the transcript → publish an outbound message.
+Phase D gate: headless `nanobot gateway` reaches Telegram; pairing works end to
+end; streaming renders; a disabled channel never starts. Telegram needs a
+credential that is not configured here, so the first milestone will be a
+gateway that runs headless and routes a synthetic inbound message.
+
+Compaction is still absent. The loop degrades to a bounded 40-entry replay
+window rather than breaking, so it does not block the gateway, but a long
+session truncates rather than summarises.
 
 ---
 
@@ -75,11 +82,6 @@ Stated plainly so it is not mistaken for done:
 
 ## Open questions
 
-- Does `AgentLoop` publish to the bus itself, or return a result the caller
-  publishes? Recommend returning a result: it decouples the loop from the bus
-  sink and makes the loop testable without a transport. Internal structure is
-  ours to choose, so this does not need to be decided carefully — pick the
-  testable one.
 - Defer `openai_codex` / `xai_grok` / `github_copilot` past Milestone 1? Recommend
   yes; the primary surface is the gateway, not OAuth device login. This belongs in
   `PLAN.md` §15, where it is still open.
