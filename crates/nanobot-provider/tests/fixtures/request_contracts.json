@@ -111,7 +111,7 @@
         "expect": {
           "model": "claude-opus-4-5",
           "system": [{ "type": "text", "text": "Be terse.", "cache_control": { "type": "ephemeral" } }],
-          "messages": [{ "role": "user", "content": [{ "type": "text", "text": "Hello!" }] }],
+          "messages": [{ "role": "user", "content": "Hello!" }],
           "max_tokens": 8192,
           "temperature": 0.1,
           "stream": true
@@ -124,7 +124,7 @@
             {
               "role": "user",
               "content": [
-                { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok", "is_error": false }
+                { "type": "tool_result", "tool_use_id": "tu_1", "content": "ok" }
               ]
             }
           ]
@@ -157,7 +157,6 @@
           "instructions": "Be terse.",
           "input": [
             {
-              "type": "message",
               "role": "user",
               "content": [{ "type": "input_text", "text": "Hello!" }]
             }
