@@ -1,12 +1,15 @@
-//! Tool definitions, the registry, and the JSON Schema casting and validation
-//! that runs before a tool sees its arguments.
+//! Tool definitions, the registry, the agent loop, and the JSON Schema casting
+//! and validation that runs before a tool sees its arguments.
 
+pub mod filesystem;
 pub mod registry;
 pub mod runner;
 pub mod schema;
 pub mod tool;
 
-pub use registry::{ToolRegistry, execute_call};
+pub use filesystem::read_only_tools;
+pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
+pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};
 
 #[cfg(test)]

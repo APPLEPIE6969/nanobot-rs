@@ -51,6 +51,8 @@ pub struct AgentRunSpec<'a> {
     pub tools: &'a ToolRegistry,
     pub provider: &'a dyn Provider,
     pub model: String,
+    /// Generation parameters, taken from config rather than defaulted.
+    pub settings: GenerationSettings,
     pub max_iterations: usize,
     pub concurrent_tools: bool,
     /// Make one final tools-free request when the budget runs out, so the turn
@@ -72,6 +74,7 @@ impl<'a> AgentRunSpec<'a> {
             tools,
             provider,
             model: model.into(),
+            settings: GenerationSettings::default(),
             max_iterations: DEFAULT_MAX_ITERATIONS,
             concurrent_tools: false,
             finalize_on_max_iterations: true,
@@ -110,7 +113,7 @@ pub async fn run(
             model: spec.model.clone(),
             messages: messages.clone(),
             tools: tools.clone(),
-            settings: GenerationSettings::default(),
+            settings: spec.settings.clone(),
         };
         let response = spec.provider.complete(&request, sink).await?;
         accumulate(&mut usage, &response.usage);
@@ -164,7 +167,7 @@ pub async fn run(
             // Tools are withheld deliberately: a model that has just been told
             // to stop calling tools and may call one again will not answer.
             tools: Vec::new(),
-            settings: GenerationSettings::default(),
+            settings: spec.settings.clone(),
         };
         // Falls through to the reported-failure path below if this fails: a
         // turn that hit the budget and then lost its finalization call still has

@@ -897,6 +897,7 @@ dependencies = [
  "nanobot-bus",
  "nanobot-config",
  "nanobot-provider",
+ "nanobot-tools",
  "nanobot-types",
  "serde_json",
  "tempfile",

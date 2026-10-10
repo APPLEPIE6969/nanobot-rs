@@ -312,13 +312,187 @@ pub(crate) fn messages_to_openai(messages: &[Message]) -> Vec<serde_json::Value>
                 nanobot_types::Role::Assistant => "assistant",
                 nanobot_types::Role::Tool => "tool",
             };
-            // Structured content is flattened to text here. The OpenAI-compatible
-            // shape supports arrays of typed parts, but not every provider behind
-            // that endpoint does, so text is the portable floor.
-            serde_json::json!({ "role": role, "content": message.text() })
+            let mut out = serde_json::Map::new();
+            out.insert("role".into(), serde_json::Value::String(role.into()));
+
+            // A tool result's payload lives on the block, not in a text block,
+            // so `message.text()` would send it as empty content. The tool
+            // result *is* the content for this role.
+            let content = match message.role {
+                nanobot_types::Role::Tool => message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        nanobot_types::ContentBlock::ToolResult { content, .. } => {
+                            Some(content.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => message.text(),
+            };
+            out.insert("content".into(), serde_json::Value::String(content));
+
+            // A tool result is only addressable by the id of the call it
+            // answers. Flattening it to text produces `{"role":"tool","content":
+            // ...}` with no id, which every OpenAI-compatible provider rejects
+            // with "missing field tool_call_id".
+            //
+            // An assistant turn that requested tools carries them alongside its
+            // text; without them the result that follows cannot be matched back
+            // to a call, and the provider reports the conversation out of order.
+            match message.role {
+                nanobot_types::Role::Tool => {
+                    if let Some(id) = first_tool_use_id(message) {
+                        out.insert("tool_call_id".into(), serde_json::Value::String(id));
+                    }
+                }
+                nanobot_types::Role::Assistant => {
+                    let calls = message
+                        .content
+                        .iter()
+                        .filter_map(|block| match block {
+                            nanobot_types::ContentBlock::ToolUse {
+                                id, name, input, ..
+                            } => Some(serde_json::json!({
+                                "id": id,
+                                "type": "function",
+                                "function": {
+                                    // Arguments travel as a JSON *string*, not an
+                                    // object. A nested object is rejected even
+                                    // though it is valid JSON.
+                                    "name": name,
+                                    "arguments": input.to_string(),
+                                }
+                            })),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    if !calls.is_empty() {
+                        out.insert("tool_calls".into(), serde_json::Value::Array(calls));
+                    }
+                }
+                _ => {}
+            }
+            serde_json::Value::Object(out)
         })
         .collect()
 }
 
+/// The `toolUseId` of a tool result, which is what `tool_call_id` names.
+fn first_tool_use_id(message: &Message) -> Option<String> {
+    message.content.iter().find_map(|block| match block {
+        nanobot_types::ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
+        _ => None,
+    })
+}
+
 /// Wraps a configured provider in an `Arc` for sharing across tasks.
 pub type SharedProvider = Arc<dyn Provider>;
+
+#[cfg(test)]
+mod tool_message_tests {
+    use super::*;
+    use nanobot_types::{ContentBlock, Message, Role};
+
+    fn tool_result(id: &str, content: &str) -> Message {
+        Message {
+            role: Role::Tool,
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: id.into(),
+                content: content.into(),
+                is_error: false,
+            }],
+        }
+    }
+
+    fn assistant_with_call(id: &str, name: &str, args: serde_json::Value) -> Message {
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::text("working on it"),
+                ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: name.into(),
+                    input: args,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_tool_result_carries_the_call_id_it_answers() {
+        // Without this the provider rejects the whole turn with HTTP 400
+        // "missing field tool_call_id", which is how a live multi-tool turn
+        // failed before this was covered by a test.
+        let converted = messages_to_openai(&[tool_result("call_1", "contents")]);
+        assert_eq!(converted[0]["role"], "tool");
+        assert_eq!(converted[0]["tool_call_id"], "call_1");
+        assert_eq!(converted[0]["content"], "contents");
+    }
+
+    #[test]
+    fn an_errored_tool_result_keeps_its_id() {
+        // An error result is still addressed by its id; dropping it here would
+        // strand the model with an unattributable observation.
+        let converted = messages_to_openai(&[tool_result("call_err", "it broke")]);
+        assert_eq!(converted[0]["tool_call_id"], "call_err");
+    }
+
+    #[test]
+    fn an_assistant_turn_carries_its_tool_calls() {
+        let converted = messages_to_openai(&[assistant_with_call(
+            "call_1",
+            "read_file",
+            serde_json::json!({"path": "a.txt"}),
+        )]);
+        let calls = converted[0]["tool_calls"].as_array().expect("tool_calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], "call_1");
+        assert_eq!(calls[0]["type"], "function");
+        assert_eq!(calls[0]["function"]["name"], "read_file");
+    }
+
+    #[test]
+    fn tool_arguments_travel_as_a_json_string_not_an_object() {
+        // The OpenAI shape nests arguments under `function.arguments` as a
+        // *string*. An object there is valid JSON and still rejected.
+        let converted = messages_to_openai(&[assistant_with_call(
+            "call_1",
+            "read_file",
+            serde_json::json!({"path": "a.txt"}),
+        )]);
+        let arguments = &converted[0]["tool_calls"][0]["function"]["arguments"];
+        assert!(
+            arguments.is_string(),
+            "arguments must be a string, got {arguments}"
+        );
+        assert_eq!(arguments, "{\"path\":\"a.txt\"}");
+    }
+
+    #[test]
+    fn a_plain_text_turn_is_unchanged() {
+        // The text-only path is what the Python parity fixtures cover; adding
+        // tool support must not perturb it.
+        let converted = messages_to_openai(&[Message::user("hello")]);
+        assert_eq!(converted[0]["role"], "user");
+        assert_eq!(converted[0]["content"], "hello");
+        assert!(converted[0].get("tool_calls").is_none());
+    }
+
+    #[test]
+    fn a_full_tool_round_trip_serializes_in_order() {
+        let converted = messages_to_openai(&[
+            Message::user("read a.txt"),
+            assistant_with_call("call_1", "read_file", serde_json::json!({"path": "a.txt"})),
+            tool_result("call_1", "alpha\n"),
+            Message::assistant("it says alpha"),
+        ]);
+        assert_eq!(converted.len(), 4);
+        assert_eq!(converted[1]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(converted[2]["tool_call_id"], "call_1");
+        assert_eq!(converted[3]["content"], "it says alpha");
+        assert!(converted[3].get("tool_calls").is_none());
+    }
+}

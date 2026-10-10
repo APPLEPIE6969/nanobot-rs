@@ -13,7 +13,8 @@
 use std::io::Write as _;
 
 use nanobot_config::Config;
-use nanobot_provider::{CompletionRequest, EventSink, GenerationSettings, StreamEvent};
+use nanobot_provider::{EventSink, GenerationSettings, StreamEvent};
+use nanobot_tools::{AgentRunSpec, ToolRegistry, runner};
 use nanobot_types::{Message, ProviderError};
 
 /// Where streamed text goes.
@@ -145,6 +146,10 @@ pub struct AgentOutcome {
     /// A reasoning model can exhaust `maxTokens` before emitting content, so
     /// empty output is a real outcome that needs explaining rather than silence.
     pub produced_text: bool,
+    /// Tools the model asked for, in call order.
+    pub tools_used: Vec<String>,
+    /// Why the turn ended badly, when it did.
+    pub error: Option<String>,
 }
 
 impl AgentOutcome {
@@ -158,21 +163,36 @@ impl AgentOutcome {
 ///
 /// The system prompt is deliberately minimal for now; `PLAN.md` Phase C replaces
 /// it with the full context builder once memory and skills exist.
-fn build_request(config: &Config, model: &str, prompt: &str) -> CompletionRequest {
-    let settings = GenerationSettings {
-        temperature: Some(config.agents.defaults.temperature),
-        max_tokens: Some(config.agents.defaults.max_tokens),
-        reasoning_effort: config.agents.defaults.reasoning_effort.clone(),
-    };
-    CompletionRequest {
-        model: model.to_string(),
-        messages: vec![Message::user(prompt)],
-        tools: Vec::new(),
-        settings,
+/// Where the agent's tools are rooted.
+///
+/// Falls back to the default workspace when config leaves it empty, so a tool
+/// path never silently means "relative to wherever the process started".
+fn workspace_root(config: &Config) -> std::path::PathBuf {
+    let configured = config.agents.defaults.workspace.trim();
+    if configured.is_empty() {
+        nanobot_config::default_workspace_path()
+    } else {
+        nanobot_config::workspace_path(config)
     }
 }
 
+/// Generation parameters taken from config.
+///
+/// Split out from request construction because the runner now builds the
+/// request, and this is the part that still comes from configuration.
+fn build_settings(config: &Config) -> GenerationSettings {
+    GenerationSettings {
+        temperature: Some(config.agents.defaults.temperature),
+        max_tokens: Some(config.agents.defaults.max_tokens),
+        reasoning_effort: config.agents.defaults.reasoning_effort.clone(),
+    }
+}
 /// Runs a single prompt to completion and returns the reply.
+///
+/// Goes through the runner rather than calling `provider.complete` directly, so
+/// a turn that calls a tool actually executes it and feeds the result back. The
+/// previous direct call could only ever produce one provider round-trip, which
+/// meant the tool path existed but nothing exercised it.
 ///
 /// # Errors
 ///
@@ -184,7 +204,34 @@ pub async fn run_once(
 ) -> Result<AgentOutcome, ProviderError> {
     let (provider_name, provider) = nanobot_provider::resolve(config, None)?;
 
-    let request = build_request(config, &config.agents.defaults.model, prompt);
+    // Read-only tools, rooted at the configured workspace. Batching them is safe
+    // because both declare `read_only`.
+    //
+    // An empty `workspace` is valid config and expands to an empty path, which
+    // would then resolve every tool path against the process's current
+    // directory. That is not a workspace: it makes `read_file("notes.md")` mean
+    // something different depending on where the binary was started from, which
+    // is exactly the kind of silent wrong answer this codebase treats as a bug.
+    let root = workspace_root(config);
+    let mut registry = ToolRegistry::new();
+    for tool in nanobot_tools::read_only_tools(&root) {
+        registry.register(tool);
+    }
+
+    let settings = build_settings(config);
+    let spec = AgentRunSpec {
+        messages: vec![Message::user(prompt)],
+        tools: &registry,
+        provider: provider.as_ref(),
+        model: config.agents.defaults.model.clone(),
+        settings,
+        max_iterations: nanobot_tools::runner::DEFAULT_MAX_ITERATIONS,
+        // Safe: the registered tools are all `read_only`, and a tool that is not
+        // gets its own batch regardless of this flag.
+        concurrent_tools: true,
+        finalize_on_max_iterations: true,
+        max_iterations_message: None,
+    };
 
     match output {
         Output::Buffered => {
@@ -194,17 +241,19 @@ pub async fn run_once(
                 tool_calls: Vec::new(),
                 usage: Default::default(),
             };
-            provider.complete(&request, &mut collector).await?;
+            let result = runner::run(&spec, &mut collector).await?;
             let produced_text = !collector.text.trim().is_empty();
             if produced_text {
-                output.print_line(&collector.text);
+                output.print_line(&result.content);
             }
             Ok(AgentOutcome {
-                text: collector.text,
+                text: result.content,
                 reasoning: collector.reasoning,
-                usage: collector.usage,
+                usage: result.usage,
                 provider: provider_name,
                 produced_text,
+                error: result.error,
+                tools_used: result.tools_used,
             })
         }
         Output::Stream(_) => {
@@ -213,13 +262,15 @@ pub async fn run_once(
                 output,
                 counter: &counter,
             };
-            provider.complete(&request, &mut printer).await?;
+            let result = runner::run(&spec, &mut printer).await?;
             output.finish_line();
             // Streaming printed the text as it went; the outcome carries no copy
             // so a long answer is not held twice.
             Ok(AgentOutcome {
                 provider: provider_name,
                 produced_text: counter.saw_text(),
+                error: result.error,
+                tools_used: result.tools_used,
                 ..Default::default()
             })
         }
@@ -236,41 +287,30 @@ mod tests {
     }
 
     #[test]
-    fn request_carries_config_generation_settings() {
+    fn settings_carry_config_generation_parameters() {
         let config = config_from(json!({
             "agents": {"defaults": {"model": "m", "temperature": 0.7, "maxTokens": 256}}
         }));
-        let req = build_request(&config, "m", "hello");
-        assert_eq!(req.model, "m");
-        assert_eq!(req.settings.temperature, Some(0.7));
-        assert_eq!(req.settings.max_tokens, Some(256));
-        assert_eq!(req.messages.len(), 1);
-        assert_eq!(req.messages[0].text(), "hello");
+        let settings = build_settings(&config);
+        assert_eq!(settings.temperature, Some(0.7));
+        assert_eq!(settings.max_tokens, Some(256));
     }
 
     #[test]
-    fn request_carries_reasoning_effort_when_set() {
+    fn settings_carry_reasoning_effort_when_set() {
         let config = config_from(json!({
             "agents": {"defaults": {"reasoningEffort": "high"}}
         }));
         assert_eq!(
-            build_request(&config, "m", "x")
-                .settings
-                .reasoning_effort
-                .as_deref(),
+            build_settings(&config).reasoning_effort.as_deref(),
             Some("high")
         );
     }
 
     #[test]
-    fn request_leaves_reasoning_effort_unset_by_default() {
+    fn settings_leave_reasoning_effort_unset_by_default() {
         let config = Config::default();
-        assert!(
-            build_request(&config, "m", "x")
-                .settings
-                .reasoning_effort
-                .is_none()
-        );
+        assert!(build_settings(&config).reasoning_effort.is_none());
     }
 
     #[test]
@@ -380,5 +420,32 @@ mod tests {
             ..Default::default()
         };
         assert!(!outcome.text_was_empty());
+    }
+
+    #[test]
+    fn an_empty_workspace_falls_back_to_the_default_not_the_process_directory() {
+        // An empty `workspace` expands to an empty path, and an empty path
+        // resolves against the current directory. Tools rooted there would read
+        // a different file depending on where nanobot was launched from.
+        let config = Config::default();
+        let root = workspace_root(&config);
+        assert!(
+            !root.as_os_str().is_empty(),
+            "an empty root would resolve relative to the CWD"
+        );
+        assert!(root.is_absolute(), "got {}", root.display());
+    }
+
+    #[test]
+    fn a_configured_workspace_is_honoured() {
+        let config = config_from(json!({
+            "agents": {"defaults": {"workspace": "~/some-workspace"}}
+        }));
+        let root = workspace_root(&config);
+        assert!(
+            root.to_string_lossy().ends_with("some-workspace"),
+            "got {}",
+            root.display()
+        );
     }
 }
