@@ -174,3 +174,38 @@ to update them.
 Anything that edits files in bulk must verify the edit landed — check the result,
 not the exit code. A no-op write and a successful write are indistinguishable
 unless you look.
+
+### Do not add an attribution trailer
+
+No `Co-Authored-By:` line, in any commit, claiming any model or vendor that is
+not demonstrably the one writing the commit.
+
+This was done across all 18 commits before it was caught: a commit trailer
+convention was pattern-matched and filled in with a specific vendor, model
+version and email address, none of which described the actual author. Removing
+it meant rewriting history, which then invalidated every commit hash cited in
+`CHANGELOG.md`.
+
+Why it is not a stylistic choice:
+
+- A trailer exists **to be trusted as provenance**. It is the one place where a
+  factual claim about authorship must not be loose.
+- This repo is an MIT port of HKUDS/nanobot and `NOTICE.md` exists to keep
+  authorship provenance clear. Misattributing commits muddies exactly what that
+  file is for.
+- Filling in a template's contents without checking whether they are true is the
+  same error as writing a commit hash before the commit exists: a plausible
+  shape mistaken for a correct fact.
+
+Generalisable: when copying any template, metadata or boilerplate, verify the
+*values* rather than assuming the *shape* carries the truth.
+
+### Verify with an anchored search, not a bare substring
+
+While removing the trailer above, a grep for `Co-Authored-By` matched the prose
+line explaining the removal and reported it as a still-present trailer. That
+nearly caused a legitimate explanatory sentence to be deleted.
+
+Anchor structural checks (`^Co-Authored-By`, `::error\[`) and read the matched
+line before acting on it. A count that says 1 tells you nothing about *what*
+matched.
