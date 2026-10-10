@@ -6,11 +6,13 @@ pub mod registry;
 pub mod runner;
 pub mod schema;
 pub mod tool;
+pub mod write;
 
 pub use filesystem::read_only_tools;
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};
+pub use write::write_tools;
 
 #[cfg(test)]
 mod schema_golden;

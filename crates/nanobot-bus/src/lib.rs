@@ -41,6 +41,9 @@ use nanobot_types::{InboundMessage, OutboundMessage};
 use tokio::sync::{Notify, broadcast, mpsc};
 
 pub mod session_key;
+pub mod session_store;
+
+pub use session_store::{SessionStore, TranscriptEntry};
 
 pub use session_key::{UNIFIED_SESSION_KEY, derive as derive_session_key};
 

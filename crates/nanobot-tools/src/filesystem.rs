@@ -24,7 +24,7 @@ pub const MAX_READ_BYTES: usize = 64 * 1024;
 ///
 /// Absolute paths and `..` are rejected rather than resolved, so `C:\` and
 /// `..\..\Windows` cannot be smuggled through.
-fn resolve_in(root: &Path, requested: &str) -> Result<PathBuf, String> {
+pub fn resolve_in(root: &Path, requested: &str) -> Result<PathBuf, String> {
     let candidate = Path::new(requested);
     if candidate.is_absolute() {
         return Err(format!(
@@ -189,8 +189,12 @@ pub fn read_only_tools(root: impl Into<PathBuf>) -> Vec<std::sync::Arc<dyn Tool>
 mod tests {
     use super::*;
 
+    /// A fresh directory per call: these tests run in parallel and would
+    /// otherwise read each other's files.
     fn tools() -> Vec<std::sync::Arc<dyn Tool>> {
-        let dir = std::env::temp_dir().join(format!("nb-fs-{}", std::process::id()));
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("nb-fs-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
         std::fs::write(dir.join("b.txt"), "beta\n").unwrap();
