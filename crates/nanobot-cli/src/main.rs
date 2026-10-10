@@ -172,7 +172,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Status => cmd_status(&cli),
         Command::Agent { message, buffered } => {
-            cmd_agent(&cli.config, &cli.workspace, message, buffered).await
+            cmd_agent(cli.config.as_deref(), &cli.workspace, message, buffered).await
         }
     }
 }
@@ -184,18 +184,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 /// Returns a boxed error carrying the provider failure, so the CLI can print it
 /// and exit non-zero without a second error type.
 async fn cmd_agent(
-    config_path: &Option<PathBuf>,
+    config_path: Option<&std::path::Path>,
     workspace: &Option<PathBuf>,
     message: Option<String>,
     buffered: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli {
-        config: config_path.clone(),
+        config: config_path.map(std::path::Path::to_path_buf),
         workspace: workspace.clone(),
         verbose: 0,
         command: Command::Status,
     };
-    let (config, _path, presence, load_error) = load_runtime_config(&cli);
+    let (config, resolved_path, presence, load_error) = load_runtime_config(&cli);
     if let Some(err) = load_error {
         return Err(err.into());
     }
@@ -226,7 +226,7 @@ async fn cmd_agent(
         return Err(problem.into());
     }
 
-    let outcome = agent::run_once(&config, &prompt, &mut output).await?;
+    let outcome = agent::run_once(&config, &resolved_path, &prompt, &mut output).await?;
 
     // Diagnostics go to stderr so they never contaminate a piped reply.
     if outcome.usage.input_tokens > 0 || outcome.usage.output_tokens > 0 {

@@ -12,10 +12,12 @@
 
 use std::io::Write as _;
 
+use nanobot_bus::SessionStore;
 use nanobot_config::Config;
+use nanobot_config::paths::sessions_dir;
 use nanobot_provider::{EventSink, GenerationSettings, StreamEvent};
 use nanobot_tools::{AgentRunSpec, ToolRegistry, runner};
-use nanobot_types::{Message, ProviderError};
+use nanobot_types::ProviderError;
 
 /// Where streamed text goes.
 ///
@@ -163,6 +165,44 @@ impl AgentOutcome {
 ///
 /// The system prompt is deliberately minimal for now; `PLAN.md` Phase C replaces
 /// it with the full context builder once memory and skills exist.
+/// Appends one entry, logging rather than failing the turn.
+///
+/// A transcript that cannot be written is a lost turn, but failing the whole
+/// command over it would mean the user gets no answer *and* no record. The
+/// error is reported to stderr instead of swallowed silently.
+fn append_entry(store: &SessionStore, key: &str, role: &str, content: &str) {
+    let entry = nanobot_bus::session_store::TranscriptEntry {
+        role: role.into(),
+        content: content.into(),
+        tool_call_ids: Vec::new(),
+        timestamp: now_millis(),
+        compacted: false,
+    };
+    if let Err(err) = store.append(key, &entry) {
+        eprintln!("warning: could not persist session entry: {err}");
+    }
+}
+
+/// Epoch milliseconds, saturating rather than panicking before the epoch.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Session key for one-shot CLI turns.
+///
+/// Fixed rather than per-invocation: the one-shot agent command is stateless,
+/// so giving each run its own key would persist a transcript nothing reads.
+pub const ONESHOT_SESSION_KEY: &str = "cli:oneshot";
+
+/// How many past entries are replayed into context.
+///
+/// Bounded because this is a full-history read on every one-shot invocation, and
+/// the cost of a turn should not grow without limit with session length.
+pub const HISTORY_MESSAGES: usize = 40;
+
 /// Where the agent's tools are rooted.
 ///
 /// Falls back to the default workspace when config leaves it empty, so a tool
@@ -199,9 +239,14 @@ fn build_settings(config: &Config) -> GenerationSettings {
 /// Propagates provider errors unchanged so the CLI can map them to exit codes.
 pub async fn run_once(
     config: &Config,
+    config_path: &std::path::Path,
     prompt: &str,
     output: &mut Output,
 ) -> Result<AgentOutcome, ProviderError> {
+    // Recorded before the run so a turn that fails still leaves the prompt on
+    // disk. Losing the question while keeping the answer is worse than the reverse.
+    let store = SessionStore::new(sessions_dir(config_path));
+    append_entry(&store, ONESHOT_SESSION_KEY, "user", prompt);
     let (provider_name, provider) = nanobot_provider::resolve(config, None)?;
 
     // Read-only tools, rooted at the configured workspace. Batching them is safe
@@ -219,8 +264,18 @@ pub async fn run_once(
     }
 
     let settings = build_settings(config);
+    // Replayed history, bounded. `tail` reads backwards in chunks, so restoring
+    // a long session costs the same as restoring a short one.
+    let key = ONESHOT_SESSION_KEY;
+    let history = store
+        .tail(key, HISTORY_MESSAGES)
+        .unwrap_or_default()
+        .iter()
+        .map(nanobot_bus::session_store::entry_to_message)
+        .collect::<Vec<_>>();
+
     let spec = AgentRunSpec {
-        messages: vec![Message::user(prompt)],
+        messages: history,
         tools: &registry,
         provider: provider.as_ref(),
         model: config.agents.defaults.model.clone(),
@@ -242,6 +297,9 @@ pub async fn run_once(
                 usage: Default::default(),
             };
             let result = runner::run(&spec, &mut collector).await?;
+            if !result.content.trim().is_empty() {
+                append_entry(&store, key, "assistant", &result.content);
+            }
             let produced_text = !collector.text.trim().is_empty();
             if produced_text {
                 output.print_line(&result.content);
@@ -263,6 +321,12 @@ pub async fn run_once(
                 counter: &counter,
             };
             let result = runner::run(&spec, &mut printer).await?;
+            // Persist here too. Streaming prints as it goes, but the transcript
+            // needs the text, and skipping it means a session records only the
+            // questions -- which replays as a conversation with no answers.
+            if !result.content.trim().is_empty() {
+                append_entry(&store, key, "assistant", &result.content);
+            }
             output.finish_line();
             // Streaming printed the text as it went; the outcome carries no copy
             // so a long answer is not held twice.

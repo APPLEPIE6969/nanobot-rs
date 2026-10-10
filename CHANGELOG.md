@@ -91,3 +91,37 @@ repr.
 ## 2cb6392 - Initial commit: Phases A and B
 
 Types, config, bus, provider framework, CLI.
+---
+
+## 0d3e91f - Persist one-shot turns to a session transcript
+
+`SessionStore` was tested but nothing in the product called it. `agent -m` now
+resolves the config path, replays up to 40 past entries, and appends both the
+prompt and the reply to `<sessions>/cli%3Aoneshot.jsonl`.
+
+The prompt is recorded before the run, so a turn that fails still leaves the
+question on disk. Losing the question while keeping the answer is worse than the
+reverse.
+
+Verified live, two separate processes:
+
+```
+agent -m "Reply with exactly: TURN-ONE"                       TURN-ONE
+agent -m "In my first message I asked you to reply with ..."   TURN-ONE
+```
+
+This closes the last "not started" item that was purely mechanical. `AgentLoop`
+is still the next structural piece; this only makes the store reachable.
+
+Two bugs caught by running it rather than by tests:
+
+- The assistant entry was appended in the buffered branch only. `agent -m`
+  defaults to streaming, so the transcript recorded questions and no answers --
+  a conversation replaying as questions with no replies.
+- Collapsing an absent `--config` to an empty `Path` broke default config
+  resolution entirely: every run failed with "no config file found". The empty
+  path is not a synonym for the default path.
+
+Known wart: a failed turn leaves an orphan user entry with no assistant reply,
+which replays as a question with no answer. Deliberate for the prompt side,
+unaddressed for the reply.
