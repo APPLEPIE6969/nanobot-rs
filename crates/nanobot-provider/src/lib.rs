@@ -28,6 +28,8 @@ pub mod http;
 pub mod openai_compat;
 pub mod openai_responses;
 pub mod sigv4;
+#[cfg(test)]
+mod sigv4_golden;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;

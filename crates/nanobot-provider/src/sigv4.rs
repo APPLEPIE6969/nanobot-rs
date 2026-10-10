@@ -88,8 +88,16 @@ pub fn sign(
         "host;x-amz-content-sha256;x-amz-date"
     };
 
+    let (canonical_path, canonical_query) = match path_and_query.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (path_and_query, ""),
+    };
+
+    // The canonical request puts the path and the query on separate lines. Folding
+    // the query into the path line produces a different digest, so the service
+    // rejects the signature with a 403 that names nothing useful.
     let canonical_request = format!(
-        "{method}\n{path_and_query}\n\n{canonical_headers}\n{signed_headers}\n{content_sha256}"
+        "{method}\n{canonical_path}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{content_sha256}"
     );
 
     let scope = credential_scope(&date_stamp, region);
