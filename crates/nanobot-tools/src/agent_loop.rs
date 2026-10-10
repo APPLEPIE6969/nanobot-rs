@@ -1,0 +1,581 @@
+//! The channel-facing turn.
+//!
+//! [`runner`] owns the model-facing loop. This owns everything around it:
+//! deciding which session a message belongs to, loading that session's history,
+//! running the turn, persisting what happened, and producing the reply.
+//!
+//! The split is the point. A problem about channel routing, session keys or
+//! outbound delivery lives here; a problem about provider calls or tool
+//! iteration lives in `runner`.
+//!
+//! # Why the loop returns rather than publishes
+//!
+//! Upstream's loop writes to the bus. Returning the reply instead keeps this
+//! type constructible in a test with no transport and no channel, which is what
+//! makes the routing decisions below testable at all. Publishing is the
+//! caller's job and belongs in the composition root.
+use crate::registry::ToolRegistry;
+use crate::runner::{self, AgentRunResult, AgentRunSpec, RunStopReason};
+use nanobot_bus::{SessionStore, session_key, session_store::TranscriptEntry};
+use nanobot_provider::{GenerationSettings, Provider};
+use nanobot_types::{InboundMessage, Message, OutboundMessage};
+use serde_json::Value;
+use std::sync::Arc;
+
+/// How many past entries are replayed into context.
+///
+/// Bounded because loading is a full read of the session's tail; a session that
+/// grew without limit would make every turn more expensive than the last.
+pub const DEFAULT_HISTORY_MESSAGES: usize = 40;
+
+/// Errors that stop a turn before or after the provider call.
+///
+/// Only things the loop itself can decide. Provider failures propagate as their
+/// own error so a 401 is never reported as a routing problem.
+#[derive(Debug, thiserror::Error)]
+pub enum LoopError {
+    #[error("no session for this chat, and the channel required an existing one")]
+    NoExistingSession,
+
+    #[error("session store: {0}")]
+    Store(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Provider(#[from] nanobot_types::ProviderError),
+}
+
+/// Settings the loop needs from config.
+#[derive(Debug, Clone)]
+pub struct LoopConfig {
+    pub model: String,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u32>,
+    pub history_messages: usize,
+}
+
+impl LoopConfig {
+    fn settings(&self) -> GenerationSettings {
+        GenerationSettings {
+            temperature: self.temperature,
+            max_tokens: self.max_tokens,
+            reasoning_effort: None,
+        }
+    }
+}
+
+/// One inbound message and the reply it produced.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    /// Session the turn ran in. Useful for logs and for tests asserting routing.
+    pub session_key: String,
+    pub outbound: OutboundMessage,
+    /// The runner's verdict, including the failure reason when the turn produced
+    /// no answer.
+    pub result: AgentRunResult,
+}
+
+/// Drives turns.
+pub struct AgentLoop {
+    store: Arc<SessionStore>,
+    provider: Arc<dyn Provider>,
+    tools: Arc<ToolRegistry>,
+    config: LoopConfig,
+    /// Monotonic per-turn id.
+    ///
+    /// A counter, not a random id, because the value only has to be unique
+    /// among streams *currently in flight* for one chat. Streams are keyed so
+    /// concurrent replies in a chat do not interleave into each other's message.
+    stream_seq: std::sync::atomic::AtomicU64,
+}
+
+impl AgentLoop {
+    pub fn new(
+        store: Arc<SessionStore>,
+        provider: Arc<dyn Provider>,
+        tools: Arc<ToolRegistry>,
+        config: LoopConfig,
+    ) -> Self {
+        Self {
+            store,
+            provider,
+            tools,
+            config,
+            stream_seq: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    /// Resolves the session key for an inbound message.
+    ///
+    /// Precedence is explicit: an override from the channel wins, then the
+    /// unified key when the deployment shares one session across channels, then
+    /// `<channel>:<chat_id>`. Silently preferring the derived key over an
+    /// override would put a thread-scoped conversation in the chat-wide session
+    /// and mix two threads together.
+    pub fn session_key_for(&self, inbound: &InboundMessage, unified: bool) -> String {
+        if let Some(key) = inbound.session_key_override.as_deref() {
+            return key.to_string();
+        }
+        if unified {
+            return session_key::UNIFIED_SESSION_KEY.to_string();
+        }
+        session_key::derive(&inbound.channel, &inbound.chat_id)
+    }
+
+    /// Runs one turn.
+    pub async fn handle(
+        &self,
+        inbound: &InboundMessage,
+        sink: &mut dyn nanobot_provider::EventSink,
+        unified: bool,
+    ) -> Result<TurnOutcome, LoopError> {
+        let key = self.session_key_for(inbound, unified);
+
+        // Checked before loading so a channel that requires an existing session
+        // is refused rather than silently creating one.
+        if inbound.require_existing_session && !self.store.exists(&key) {
+            return Err(LoopError::NoExistingSession);
+        }
+
+        let history = self
+            .store
+            .tail(&key, self.config.history_messages)
+            .unwrap_or_default();
+        let mut messages: Vec<Message> = history.iter().map(entry_to_message).collect();
+        messages.push(Message::user(&inbound.content));
+
+        // Recorded before the run, so a turn that fails still leaves the
+        // question on disk. Losing the question while keeping the answer is
+        // worse than the reverse.
+        self.append(&key, "user", &inbound.content, &[]);
+
+        let spec = AgentRunSpec {
+            messages,
+            tools: &self.tools,
+            provider: self.provider.as_ref(),
+            model: self.config.model.clone(),
+            settings: self.config.settings(),
+            max_iterations: runner::DEFAULT_MAX_ITERATIONS,
+            // Safe: a tool that is not read-only gets its own batch regardless.
+            concurrent_tools: true,
+            finalize_on_max_iterations: true,
+            max_iterations_message: None,
+        };
+
+        let result = runner::run(&spec, sink).await?;
+
+        // A turn can end with nothing to say in three ways: it answered, the
+        // runner reported a failure, or the finalization call succeeded but
+        // returned no text at all. The third is the dangerous one -- recording
+        // nothing leaves the transcript ending on an unanswered question, which
+        // replays as the agent having silently ignored it.
+        let mut result = result;
+        if result.content.trim().is_empty() && result.error.is_none() {
+            result.error = Some(format!(
+                "the model produced no answer after {} tool iterations",
+                result.iterations
+            ));
+        }
+        if !result.content.trim().is_empty() {
+            self.append(&key, "assistant", &result.content, &[]);
+        } else if let Some(error) = &result.error {
+            self.append(&key, "assistant", error, &[]);
+        }
+
+        let stream_id = format!(
+            "{key}:{}",
+            self.stream_seq
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        // The reply carries the reason when there is no answer, so a channel posts
+        // something rather than an empty bubble.
+        let body = if result.content.trim().is_empty() {
+            result.error.clone().unwrap_or_default()
+        } else {
+            result.content.clone()
+        };
+        let outbound = OutboundMessage {
+            stream_id: Some(stream_id),
+            ..OutboundMessage::text(&inbound.channel, &inbound.chat_id, body)
+        };
+
+        Ok(TurnOutcome {
+            session_key: key,
+            outbound,
+            result,
+        })
+    }
+
+    /// Appends an entry, logging rather than failing the turn.
+    ///
+    /// A transcript that cannot be written is a lost turn, but failing the whole
+    /// command over it would mean the user gets neither answer nor record.
+    fn append(&self, key: &str, role: &str, content: &str, tool_call_ids: &[String]) {
+        let entry = TranscriptEntry {
+            role: role.to_string(),
+            content: content.to_string(),
+            tool_call_ids: tool_call_ids.to_vec(),
+            timestamp: now_millis(),
+            compacted: false,
+        };
+        if let Err(err) = self.store.append(key, &entry) {
+            eprintln!("warning: could not persist session entry: {err}");
+        }
+    }
+
+    /// Whether a turn produced a real answer.
+    ///
+    /// Exposed so a caller can decide between sending an empty message and
+    /// sending an apology; a failed turn should not post silence.
+    pub fn produced_answer(result: &AgentRunResult) -> bool {
+        result.stop_reason == RunStopReason::Completed && !result.content.trim().is_empty()
+    }
+}
+
+fn entry_to_message(entry: &TranscriptEntry) -> Message {
+    nanobot_bus::session_store::entry_to_message(entry)
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Tools the loop should see, built once and shared.
+///
+/// Returns an `Arc` so the loop and any MCP provider can share one registry
+/// rather than each holding a copy that could disagree.
+pub fn shared_tools(root: std::path::PathBuf) -> Arc<ToolRegistry> {
+    let mut registry = ToolRegistry::new();
+    for tool in crate::read_only_tools(&root) {
+        registry.register(tool);
+    }
+    for tool in crate::write_tools(&root) {
+        registry.register(tool);
+    }
+    Arc::new(registry)
+}
+
+/// Message metadata a channel can attach, used by the loop for routing hints.
+pub type ChannelMeta = Value;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use nanobot_provider::{Completion, CompletionRequest, EventSink, StopReason, ToolCall};
+    use nanobot_types::LlmUsage;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Debug)]
+    struct Scripted {
+        turns: Mutex<Vec<Completion>>,
+        seen: Mutex<Vec<Vec<Message>>>,
+    }
+
+    #[async_trait]
+    impl Provider for Scripted {
+        fn id(&self) -> &str {
+            "scripted"
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn complete(
+            &self,
+            req: &CompletionRequest,
+            _sink: &mut dyn EventSink,
+        ) -> Result<Completion, nanobot_types::ProviderError> {
+            self.seen.lock().unwrap().push(req.messages.clone());
+            let mut turns = self.turns.lock().unwrap();
+            if turns.is_empty() {
+                return Ok(text("done"));
+            }
+            Ok(turns.remove(0))
+        }
+    }
+
+    fn text(t: &str) -> Completion {
+        Completion {
+            text: t.into(),
+            reasoning: String::new(),
+            tool_calls: vec![],
+            stop_reason: StopReason::EndTurn,
+            usage: LlmUsage::default(),
+        }
+    }
+
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp() -> Temp {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("nb-loop-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+
+    fn inbound(channel: &str, chat: &str, content: &str) -> InboundMessage {
+        InboundMessage {
+            channel: channel.into(),
+            sender_id: "s".into(),
+            chat_id: chat.into(),
+            content: content.into(),
+            media: vec![],
+            metadata: Default::default(),
+            session_key_override: None,
+            require_existing_session: false,
+        }
+    }
+
+    fn loop_for(dir: &std::path::Path, provider: Scripted) -> (AgentLoop, Arc<Scripted>) {
+        let provider = Arc::new(provider);
+        let held = provider.clone();
+        let loop_ = AgentLoop::new(
+            Arc::new(SessionStore::new(dir)),
+            provider,
+            Arc::new(ToolRegistry::new()),
+            LoopConfig {
+                model: "m".into(),
+                temperature: None,
+                max_tokens: None,
+                history_messages: 40,
+            },
+        );
+        (loop_, held)
+    }
+
+    fn scripted(turns: Vec<Completion>) -> Scripted {
+        Scripted {
+            turns: Mutex::new(turns),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_routes_back_to_the_originating_chat() {
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![text("hello back")]));
+        let mut sink = nanobot_provider::NullSink;
+        let out = loop_
+            .handle(&inbound("telegram", "42", "hi"), &mut sink, false)
+            .await
+            .unwrap();
+        assert_eq!(out.outbound.channel, "telegram");
+        assert_eq!(out.outbound.chat_id, "42");
+        assert_eq!(out.outbound.content, "hello back");
+    }
+
+    #[tokio::test]
+    async fn an_override_beats_the_derived_key() {
+        // A per-thread session must not be merged into the chat-wide one, or
+        // two threads read each other's history.
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![text("ok")]));
+        let mut msg = inbound("telegram", "42", "hi");
+        msg.session_key_override = Some("telegram:42:thread7".into());
+        let mut sink = nanobot_provider::NullSink;
+        let out = loop_.handle(&msg, &mut sink, false).await.unwrap();
+        assert_eq!(out.session_key, "telegram:42:thread7");
+    }
+
+    #[tokio::test]
+    async fn unified_sessions_collapse_channels() {
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![text("ok")]));
+        let mut sink = nanobot_provider::NullSink;
+        let a = loop_
+            .handle(&inbound("telegram", "1", "hi"), &mut sink, true)
+            .await
+            .unwrap();
+        let b = loop_
+            .handle(&inbound("discord", "2", "hi"), &mut sink, true)
+            .await
+            .unwrap();
+        assert_eq!(a.session_key, b.session_key);
+    }
+
+    #[tokio::test]
+    async fn history_is_replayed_into_the_next_turn() {
+        // The whole reason a store exists: the second turn must see the first.
+        let tmp = temp();
+        let (loop_, provider) = loop_for(
+            &tmp.0,
+            scripted(vec![text("first answer"), text("second answer")]),
+        );
+        let mut sink = nanobot_provider::NullSink;
+        loop_
+            .handle(&inbound("telegram", "1", "one"), &mut sink, false)
+            .await
+            .unwrap();
+        loop_
+            .handle(&inbound("telegram", "1", "two"), &mut sink, false)
+            .await
+            .unwrap();
+
+        let seen = provider.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let second = seen[1]
+            .iter()
+            .map(|m| m.text())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            second.contains("first answer"),
+            "turn 2 did not see turn 1: {second}"
+        );
+    }
+
+    #[tokio::test]
+    async fn requiring_an_existing_session_refuses_to_create_one() {
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![]));
+        let mut msg = inbound("telegram", "9", "hi");
+        msg.require_existing_session = true;
+        let mut sink = nanobot_provider::NullSink;
+        let err = loop_.handle(&msg, &mut sink, false).await.unwrap_err();
+        assert!(matches!(err, LoopError::NoExistingSession));
+    }
+
+    #[tokio::test]
+    async fn a_turn_persists_both_sides() {
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![text("stored answer")]));
+        let mut sink = nanobot_provider::NullSink;
+        loop_
+            .handle(&inbound("telegram", "1", "the question"), &mut sink, false)
+            .await
+            .unwrap();
+
+        let store = SessionStore::new(&tmp.0);
+        let tail = store.tail("telegram:1", 10).unwrap();
+        let roles: Vec<&str> = tail.iter().map(|e| e.role.as_str()).collect();
+        assert_eq!(roles, vec!["user", "assistant"]);
+        assert_eq!(tail[0].content, "the question");
+        assert_eq!(tail[1].content, "stored answer");
+    }
+
+    #[tokio::test]
+    async fn each_turn_gets_its_own_stream_id() {
+        // Two replies in flight in one chat must not share a buffer.
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![text("a"), text("b")]));
+        let mut sink = nanobot_provider::NullSink;
+        let one = loop_
+            .handle(&inbound("telegram", "1", "hi"), &mut sink, false)
+            .await
+            .unwrap();
+        let two = loop_
+            .handle(&inbound("telegram", "1", "hi again"), &mut sink, false)
+            .await
+            .unwrap();
+        assert_ne!(one.outbound.stream_id, two.outbound.stream_id);
+        assert!(one.outbound.stream_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_produces_no_answer_records_the_reason() {
+        // Silence in the transcript replays as the agent having ignored the
+        // question. Recording the reason keeps it legible instead.
+        struct Forever;
+        #[async_trait]
+        impl crate::Tool for Forever {
+            fn name(&self) -> &str {
+                "loop"
+            }
+            fn description(&self) -> &str {
+                "never satisfied"
+            }
+            fn parameters(&self) -> &serde_json::Map<String, Value> {
+                static S: std::sync::OnceLock<serde_json::Map<String, Value>> =
+                    std::sync::OnceLock::new();
+                S.get_or_init(|| {
+                    serde_json::from_value(json!({"type": "object", "properties": {}})).unwrap()
+                })
+            }
+            async fn execute(&self, _a: Value) -> crate::ToolResult {
+                crate::ToolResult::ok("x")
+            }
+        }
+
+        // Always asks for a tool, so the loop never reaches a final answer.
+        #[derive(Debug)]
+        struct AlwaysCalls;
+        #[async_trait]
+        impl Provider for AlwaysCalls {
+            fn id(&self) -> &str {
+                "always-calls"
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            async fn complete(
+                &self,
+                _req: &CompletionRequest,
+                _sink: &mut dyn EventSink,
+            ) -> Result<Completion, nanobot_types::ProviderError> {
+                Ok(Completion {
+                    text: String::new(),
+                    reasoning: String::new(),
+                    tool_calls: vec![ToolCall {
+                        id: "t1".into(),
+                        name: "loop".into(),
+                        arguments: json!({}),
+                    }],
+                    stop_reason: StopReason::ToolUse,
+                    usage: LlmUsage::default(),
+                })
+            }
+        }
+
+        let tmp = temp();
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(Forever));
+        let loop_ = AgentLoop::new(
+            Arc::new(SessionStore::new(&tmp.0)),
+            Arc::new(AlwaysCalls),
+            Arc::new(tools),
+            LoopConfig {
+                model: "m".into(),
+                temperature: None,
+                max_tokens: None,
+                history_messages: 40,
+            },
+        );
+
+        let mut sink = nanobot_provider::NullSink;
+        let out = loop_
+            .handle(&inbound("telegram", "1", "loop forever"), &mut sink, false)
+            .await
+            .unwrap();
+        assert_eq!(out.result.stop_reason, RunStopReason::MaxIterations);
+        assert!(!AgentLoop::produced_answer(&out.result));
+
+        let store = SessionStore::new(&tmp.0);
+        let tail = store.tail("telegram:1", 500).unwrap();
+        let last = tail.last().unwrap();
+        assert_eq!(last.role, "assistant");
+        assert!(
+            !last.content.is_empty(),
+            "a turn with no answer must say why, not leave a question unanswered"
+        );
+    }
+
+    #[test]
+    fn shared_tools_include_reads_and_writes() {
+        let tmp = temp();
+        let tools = shared_tools(tmp.0.clone());
+        assert!(tools.get("read_file").is_some());
+        assert!(tools.get("write_file").is_some());
+        // Writes must stay out of a parallel batch.
+        assert!(!tools.get("write_file").unwrap().concurrency_safe());
+        assert!(tools.get("read_file").unwrap().concurrency_safe());
+    }
+}

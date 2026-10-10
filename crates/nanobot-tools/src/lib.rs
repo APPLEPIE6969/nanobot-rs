@@ -1,6 +1,7 @@
 //! Tool definitions, the registry, the agent loop, and the JSON Schema casting
 //! and validation that runs before a tool sees its arguments.
 
+pub mod agent_loop;
 pub mod filesystem;
 pub mod registry;
 pub mod runner;
@@ -8,6 +9,7 @@ pub mod schema;
 pub mod tool;
 pub mod write;
 
+pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools};
 pub use filesystem::read_only_tools;
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};

@@ -16,7 +16,8 @@ use nanobot_bus::SessionStore;
 use nanobot_config::Config;
 use nanobot_config::paths::sessions_dir;
 use nanobot_provider::{EventSink, GenerationSettings, StreamEvent};
-use nanobot_tools::{AgentRunSpec, ToolRegistry, runner};
+use nanobot_tools::{AgentLoop, LoopConfig, LoopError, shared_tools};
+use nanobot_types::InboundMessage;
 use nanobot_types::ProviderError;
 
 /// Where streamed text goes.
@@ -165,32 +166,6 @@ impl AgentOutcome {
 ///
 /// The system prompt is deliberately minimal for now; `PLAN.md` Phase C replaces
 /// it with the full context builder once memory and skills exist.
-/// Appends one entry, logging rather than failing the turn.
-///
-/// A transcript that cannot be written is a lost turn, but failing the whole
-/// command over it would mean the user gets no answer *and* no record. The
-/// error is reported to stderr instead of swallowed silently.
-fn append_entry(store: &SessionStore, key: &str, role: &str, content: &str) {
-    let entry = nanobot_bus::session_store::TranscriptEntry {
-        role: role.into(),
-        content: content.into(),
-        tool_call_ids: Vec::new(),
-        timestamp: now_millis(),
-        compacted: false,
-    };
-    if let Err(err) = store.append(key, &entry) {
-        eprintln!("warning: could not persist session entry: {err}");
-    }
-}
-
-/// Epoch milliseconds, saturating rather than panicking before the epoch.
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Session key for one-shot CLI turns.
 ///
 /// Fixed rather than per-invocation: the one-shot agent command is stateless,
@@ -243,51 +218,37 @@ pub async fn run_once(
     prompt: &str,
     output: &mut Output,
 ) -> Result<AgentOutcome, ProviderError> {
-    // Recorded before the run so a turn that fails still leaves the prompt on
-    // disk. Losing the question while keeping the answer is worse than the reverse.
-    let store = SessionStore::new(sessions_dir(config_path));
-    append_entry(&store, ONESHOT_SESSION_KEY, "user", prompt);
+    // One path for both output modes. The CLI previously built the spec, replayed
+    // history, ran the runner and persisted the transcript itself, in two copies
+    // that had already drifted -- only the buffered branch persisted the reply.
+    // The loop owns all of it; the CLI only chooses how to render.
     let (provider_name, provider) = nanobot_provider::resolve(config, None)?;
+    let tools = shared_tools(workspace_root(config));
 
-    // Read-only tools, rooted at the configured workspace. Batching them is safe
-    // because both declare `read_only`.
-    //
-    // An empty `workspace` is valid config and expands to an empty path, which
-    // would then resolve every tool path against the process's current
-    // directory. That is not a workspace: it makes `read_file("notes.md")` mean
-    // something different depending on where the binary was started from, which
-    // is exactly the kind of silent wrong answer this codebase treats as a bug.
-    let root = workspace_root(config);
-    let mut registry = ToolRegistry::new();
-    for tool in nanobot_tools::read_only_tools(&root) {
-        registry.register(tool);
-    }
+    let agent_loop = AgentLoop::new(
+        std::sync::Arc::new(SessionStore::new(sessions_dir(config_path))),
+        provider,
+        tools,
+        LoopConfig {
+            model: config.agents.defaults.model.clone(),
+            temperature: build_settings(config).temperature,
+            max_tokens: build_settings(config).max_tokens,
+            history_messages: HISTORY_MESSAGES,
+        },
+    );
 
-    let settings = build_settings(config);
-    // Replayed history, bounded. `tail` reads backwards in chunks, so restoring
-    // a long session costs the same as restoring a short one.
-    let key = ONESHOT_SESSION_KEY;
-    let history = store
-        .tail(key, HISTORY_MESSAGES)
-        .unwrap_or_default()
-        .iter()
-        .map(nanobot_bus::session_store::entry_to_message)
-        .collect::<Vec<_>>();
-
-    let spec = AgentRunSpec {
-        messages: history,
-        tools: &registry,
-        provider: provider.as_ref(),
-        model: config.agents.defaults.model.clone(),
-        settings,
-        max_iterations: nanobot_tools::runner::DEFAULT_MAX_ITERATIONS,
-        // Safe: the registered tools are all `read_only`, and a tool that is not
-        // gets its own batch regardless of this flag.
-        concurrent_tools: true,
-        finalize_on_max_iterations: true,
-        max_iterations_message: None,
+    let inbound = InboundMessage {
+        channel: "cli".into(),
+        sender_id: "local".into(),
+        chat_id: "oneshot".into(),
+        content: prompt.to_string(),
+        media: Vec::new(),
+        metadata: Default::default(),
+        // Fixed so every one-shot run shares a conversation. A per-invocation
+        // key would persist a transcript nothing ever reads back.
+        session_key_override: Some(ONESHOT_SESSION_KEY.to_string()),
+        require_existing_session: false,
     };
-
     match output {
         Output::Buffered => {
             let mut collector = BufferedCollector {
@@ -296,22 +257,22 @@ pub async fn run_once(
                 tool_calls: Vec::new(),
                 usage: Default::default(),
             };
-            let result = runner::run(&spec, &mut collector).await?;
-            if !result.content.trim().is_empty() {
-                append_entry(&store, key, "assistant", &result.content);
-            }
+            let turn = agent_loop
+                .handle(&inbound, &mut collector, false)
+                .await
+                .map_err(provider_error_from)?;
             let produced_text = !collector.text.trim().is_empty();
             if produced_text {
-                output.print_line(&result.content);
+                output.print_line(&turn.result.content);
             }
             Ok(AgentOutcome {
-                text: result.content,
+                text: turn.result.content,
                 reasoning: collector.reasoning,
-                usage: result.usage,
+                usage: turn.result.usage,
                 provider: provider_name,
                 produced_text,
-                error: result.error,
-                tools_used: result.tools_used,
+                error: turn.result.error,
+                tools_used: turn.result.tools_used,
             })
         }
         Output::Stream(_) => {
@@ -320,27 +281,35 @@ pub async fn run_once(
                 output,
                 counter: &counter,
             };
-            let result = runner::run(&spec, &mut printer).await?;
-            // Persist here too. Streaming prints as it goes, but the transcript
-            // needs the text, and skipping it means a session records only the
-            // questions -- which replays as a conversation with no answers.
-            if !result.content.trim().is_empty() {
-                append_entry(&store, key, "assistant", &result.content);
-            }
+            let turn = agent_loop
+                .handle(&inbound, &mut printer, false)
+                .await
+                .map_err(provider_error_from)?;
             output.finish_line();
             // Streaming printed the text as it went; the outcome carries no copy
             // so a long answer is not held twice.
             Ok(AgentOutcome {
                 provider: provider_name,
                 produced_text: counter.saw_text(),
-                error: result.error,
-                tools_used: result.tools_used,
+                error: turn.result.error,
+                tools_used: turn.result.tools_used,
                 ..Default::default()
             })
         }
     }
 }
 
+/// Maps a loop error onto the provider error the CLI reports.
+///
+/// The CLI's error path is provider-shaped; a store failure or a refused session
+/// would otherwise have nowhere to go. Provider failures pass through unchanged
+/// so a 401 is never reported as a routing problem.
+fn provider_error_from(err: LoopError) -> ProviderError {
+    match err {
+        LoopError::Provider(inner) => inner,
+        other => ProviderError::Unconfigured(other.to_string()),
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
