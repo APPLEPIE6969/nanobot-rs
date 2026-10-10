@@ -2,6 +2,7 @@
 //! that runs before a tool sees its arguments.
 
 pub mod registry;
+pub mod runner;
 pub mod schema;
 pub mod tool;
 
