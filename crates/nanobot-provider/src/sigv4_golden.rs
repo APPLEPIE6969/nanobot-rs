@@ -70,11 +70,18 @@ fn our_signature_matches_botocore_for_every_case() {
     let access_key = fixture["access_key_id"].as_str().unwrap();
     let secret_key = fixture["secret_access_key"].as_str().unwrap();
     let cases = fixture["cases"].as_array().expect("cases");
-    assert!(
-        cases.len() >= 40,
-        "expected a broad fixture, got {}",
+    assert_eq!(
+        cases.len(),
+        42,
+        "expected 7 shapes x 3 timestamps x 2 token states, got {}",
         cases.len()
     );
+
+    // Counted explicitly rather than asserted per case. A test that stops at the
+    // first mismatch reports "1 failed" whether it checked 1 case or 42, which
+    // is not enough to tell whether the harness is still covering everything.
+    let mut compared = 0usize;
+    let mut mismatches: Vec<String> = Vec::new();
 
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -121,12 +128,42 @@ fn our_signature_matches_botocore_for_every_case() {
             .next()
             .unwrap();
         let ours_sig = signed.authorization.rsplit("Signature=").next().unwrap();
+
+        compared += 1;
+        if ours_sig != botocore_sig {
+            mismatches.push(format!(
+                "`{name}` at {} (token={}): ours {ours_sig}, botocore {botocore_sig}",
+                case["amz_date"].as_str().unwrap_or("?"),
+                case["session_token"].as_str().unwrap_or("none"),
+            ));
+        }
+
+        // The dates and payload hashes are compared unconditionally: a signer
+        // that derived the right signature from the wrong intermediate values
+        // would be a bug worth catching even if the hex happened to agree.
+        assert_eq!(signed.amz_date, case["amz_date"].as_str().unwrap());
         assert_eq!(
-            ours_sig, botocore_sig,
-            "signature mismatch for `{name}` ({} token={})",
-            case["amz_date"], case["session_token"]
+            signed.content_sha256,
+            case["content_sha256"].as_str().unwrap()
         );
     }
+
+    assert_eq!(
+        compared,
+        cases.len(),
+        "not every case in the fixture was compared"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "{} of {} cases disagreed with botocore:\n  {}",
+        mismatches.len(),
+        compared,
+        mismatches.join("\n  ")
+    );
+    println!(
+        "SigV4 parity: {compared}/{} cases match botocore exactly",
+        cases.len()
+    );
 }
 
 #[test]
