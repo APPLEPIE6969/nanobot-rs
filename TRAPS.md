@@ -209,3 +209,23 @@ nearly caused a legitimate explanatory sentence to be deleted.
 Anchor structural checks (`^Co-Authored-By`, `::error\[`) and read the matched
 line before acting on it. A count that says 1 tells you nothing about *what*
 matched.
+### A turn can end with nothing to say three ways
+
+It answered, the runner reported a failure, or the finalization call
+succeeded but returned no text. Only the first two were handled; the third
+recorded nothing, leaving the transcript ending on an unanswered question
+which replays as the agent having silently ignored it.
+
+Same silent-success shape as a reasoning model spending its whole budget
+and emitting nothing. Check every "the call succeeded" branch for whether
+it produced anything, not just whether it returned without error.
+
+### Two copies of the same orchestration drift apart
+
+The CLI built the spec, replayed history, ran the runner and persisted the
+transcript itself, in one place per output mode. Only the buffered branch
+persisted the reply, and `agent -m` streams by default.
+
+When an orchestration exists as more than one copy, the copies drift and
+the tests cover the one that is exercised. Collapse to one path and let the
+caller choose only the rendering.

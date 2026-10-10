@@ -125,3 +125,22 @@ Two bugs caught by running it rather than by tests:
 Known wart: a failed turn leaves an orphan user entry with no assistant reply,
 which replays as a question with no answer. Deliberate for the prompt side,
 unaddressed for the reply.
+---
+
+## 65cbefc - Add AgentLoop and route the CLI through it
+
+The channel-facing half of a turn: resolve session, load history, run,
+persist, produce reply. Routing is explicit -- an override beats the derived
+key, `require_existing_session` is checked before loading, each turn gets
+its own stream id. The loop returns the reply rather than publishing, which
+keeps it constructible with no transport.
+
+One real bug: a turn can end with nothing to say three ways, and the third
+-- finalization succeeding with no text -- recorded nothing at all, leaving
+the transcript ending on an unanswered question. A reason is now
+synthesised and carried in the outbound message.
+
+The CLI stopped duplicating the loop. It had two copies that had drifted:
+only the buffered branch persisted the reply.
+
+Verified live across two processes, both answering LOOP-OK.
