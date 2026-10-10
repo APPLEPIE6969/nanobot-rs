@@ -23,6 +23,9 @@ use nanobot_types::{LlmUsage, Message, ProviderError};
 
 pub mod anthropic;
 pub mod bedrock;
+pub mod eventstream;
+#[cfg(test)]
+mod eventstream_golden;
 pub mod factory;
 pub mod http;
 pub mod openai_compat;

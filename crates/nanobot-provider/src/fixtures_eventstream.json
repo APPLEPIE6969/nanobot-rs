@@ -1,0 +1,137 @@
+{
+  "_README": [
+    "AWS event-stream frames encoded by botocore, the reference",
+    "implementation used by every AWS SDK.",
+    "",
+    "Used to check that the Rust ConverseStream parser reads the same",
+    "framing AWS sends, rather than agreeing only with a reading of the",
+    "specification.",
+    "",
+    "Regenerate with",
+    "D:\\nanobot-py\\nanobot\\scripts\\golden_eventstream_frames.py"
+  ],
+  "source": {
+    "impl": "botocore.eventstream.crc32",
+    "python": "3.14.7"
+  },
+  "cases": [
+    {
+      "name": "message_start",
+      "event_type": "messageStart",
+      "event": {
+        "role": "assistant",
+        "content": [],
+        "usage": {
+          "inputTokens": 42,
+          "outputTokens": 0,
+          "totalTokens": 42
+        }
+      },
+      "frame_hex": "000000ca0000005243e21fcb0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d7479706507000c6d65737361676553746172740d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22726f6c65223a2022617373697374616e74222c2022636f6e74656e74223a205b5d2c20227573616765223a207b22696e707574546f6b656e73223a2034322c20226f7574707574546f6b656e73223a20302c2022746f74616c546f6b656e73223a2034327d7dc3abf0b0"
+    },
+    {
+      "name": "content_block_start_text",
+      "event_type": "contentBlockStart",
+      "event": {
+        "contentBlockIndex": 0,
+        "start": {
+          "toolUse": {
+            "toolUseId": "tu_1",
+            "name": "read_file"
+          }
+        }
+      },
+      "frame_hex": "000000c1000000574458da550d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070011636f6e74656e74426c6f636b53746172740d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20302c20227374617274223a207b22746f6f6c557365223a207b22746f6f6c5573654964223a202274755f31222c20226e616d65223a2022726561645f66696c65227d7d7d9f590eb2"
+    },
+    {
+      "name": "content_block_delta_text",
+      "event_type": "contentBlockDelta",
+      "event": {
+        "contentBlockIndex": 0,
+        "delta": {
+          "text": "Hello"
+        }
+      },
+      "frame_hex": "0000009b0000005736fb0d3f0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070011636f6e74656e74426c6f636b44656c74610d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20302c202264656c7461223a207b2274657874223a202248656c6c6f227d7db13b9e30"
+    },
+    {
+      "name": "content_block_delta_tool_input",
+      "event_type": "contentBlockDelta",
+      "event": {
+        "contentBlockIndex": 1,
+        "delta": {
+          "toolUse": {
+            "input": "{\"path\":\"a"
+          }
+        }
+      },
+      "frame_hex": "000000b100000057bd8a3a9a0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070011636f6e74656e74426c6f636b44656c74610d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20312c202264656c7461223a207b22746f6f6c557365223a207b22696e707574223a20227b5c22706174685c223a5c2261227d7d7d0c840e30"
+    },
+    {
+      "name": "content_block_delta_reasoning",
+      "event_type": "contentBlockDelta",
+      "event": {
+        "contentBlockIndex": 2,
+        "delta": {
+          "reasoningContent": {
+            "text": "thinking"
+          }
+        }
+      },
+      "frame_hex": "000000b400000057756ab5ea0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070011636f6e74656e74426c6f636b44656c74610d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20322c202264656c7461223a207b22726561736f6e696e67436f6e74656e74223a207b2274657874223a20227468696e6b696e67227d7d7d7c1e7210"
+    },
+    {
+      "name": "content_block_stop",
+      "event_type": "contentBlockStop",
+      "event": {
+        "contentBlockIndex": 0
+      },
+      "frame_hex": "0000007e00000056a1c875060d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070010636f6e74656e74426c6f636b53746f700d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20307d5f5137fa"
+    },
+    {
+      "name": "message_stop",
+      "event_type": "messageStop",
+      "event": {
+        "stopReason": "end_turn"
+      },
+      "frame_hex": "0000007b00000051f74c6fd50d3a6d6573736167652d747970650700056576656e740b3a6576656e742d7479706507000b6d65737361676553746f700d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b2273746f70526561736f6e223a2022656e645f7475726e227d0e0f9b4c"
+    },
+    {
+      "name": "message_stop_max_tokens",
+      "event_type": "messageStop",
+      "event": {
+        "stopReason": "max_tokens"
+      },
+      "frame_hex": "0000007d00000051780c9a750d3a6d6573736167652d747970650700056576656e740b3a6576656e742d7479706507000b6d65737361676553746f700d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b2273746f70526561736f6e223a20226d61785f746f6b656e73227de1703e4c"
+    },
+    {
+      "name": "metadata",
+      "event_type": "metadata",
+      "event": {
+        "usage": {
+          "inputTokens": 42,
+          "outputTokens": 17,
+          "totalTokens": 59
+        }
+      },
+      "frame_hex": "000000a30000004ec3c156b80d3a6d6573736167652d747970650700056576656e740b3a6576656e742d747970650700086d657461646174610d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b227573616765223a207b22696e707574546f6b656e73223a2034322c20226f7574707574546f6b656e73223a2031372c2022746f74616c546f6b656e73223a2035397d7db9174b44"
+    },
+    {
+      "name": "unicode_payload",
+      "event_type": "contentBlockDelta",
+      "event": {
+        "contentBlockIndex": 0,
+        "delta": {
+          "text": "héllo — 世界 🌍"
+        }
+      },
+      "frame_hex": "000000c1000000574458da550d3a6d6573736167652d747970650700056576656e740b3a6576656e742d74797065070011636f6e74656e74426c6f636b44656c74610d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e7b22636f6e74656e74426c6f636b496e646578223a20302c202264656c7461223a207b2274657874223a2022685c75303065396c6c6f205c7532303134205c75346531365c7537353463205c75643833635c7564663064227d7dda87edb2"
+    },
+    {
+      "name": "empty_payload",
+      "event_type": "ping",
+      "event": null,
+      "frame_hex": "0000005a0000004a8188a08d0d3a6d6573736167652d747970650700056576656e740b3a6576656e742d7479706507000470696e670d3a636f6e74656e742d747970650700106170706c69636174696f6e2f6a736f6e2963f497"
+    }
+  ]
+}
