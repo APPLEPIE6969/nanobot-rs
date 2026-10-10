@@ -5,6 +5,7 @@ members = [
     "crates/nanobot-config",
     "crates/nanobot-bus",
     "crates/nanobot-provider",
+    "crates/nanobot-tools",
     "crates/nanobot-cli",
 ]
 
@@ -22,6 +23,7 @@ nanobot-types = { path = "crates/nanobot-types" }
 nanobot-config = { path = "crates/nanobot-config" }
 nanobot-bus = { path = "crates/nanobot-bus" }
 nanobot-provider = { path = "crates/nanobot-provider" }
+nanobot-tools = { path = "crates/nanobot-tools" }
 
 # Async
 tokio = { version = "1.44", features = ["full"] }
@@ -68,6 +70,7 @@ uuid = { version = "1.11", features = ["v4", "serde"] }
 
 # Testing
 tempfile = "3"
+tokio-test = "0.4"
 
 [profile.release]
 opt-level = 3

@@ -941,6 +941,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanobot-tools"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "nanobot-bus",
+ "nanobot-config",
+ "nanobot-provider",
+ "nanobot-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "nanobot-types"
 version = "0.1.0"
 dependencies = [
