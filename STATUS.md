@@ -56,8 +56,10 @@ Stated plainly so it is not mistaken for done:
 - **RSS.** `agent -m` exits before the sampler can read `WorkingSet64`. Binary is
   3.9 MB, but binary size is not RSS and no RSS figure should be quoted.
 - **Compaction**, in any form. Not implemented.
-- **Session survives restart.** `SessionStore` round-trips across a reopen in
-  tests, but nothing in the product calls it yet.
+- **Session survives restart.** Verified live: `agent -m` persists a transcript and a
+  later, separate process recalls from it. The replay window is bounded at 40
+  entries; nothing compacts yet, so a long session truncates rather than
+  summarises. A failed turn leaves an orphan user entry with no assistant reply.
 - Upstream reports 46 registry entries against our 45; the three backends we have
   no adapter for (`openai_codex`, `xai_grok`, `github_copilot`) are the likely
   explanation. Unresolved, not a known defect.

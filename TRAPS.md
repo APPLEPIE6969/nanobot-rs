@@ -137,3 +137,40 @@ edits; reserve shell substitution for generated or throwaway text.
 RSS must be sampled with `WorkingSet64` while the process is alive.
 `nanobot agent -m` finishes before the sampler can read it. A `0.0 MB` reading is
 a measurement failure, not a small process — do not report it as one.
+
+### A failed turn leaves an orphan user entry
+
+The prompt is appended before the run so a failure still records the question,
+but a turn that fails leaves no assistant reply. Replay then reads as a question
+with no answer, which reads as the agent having ignored it.
+
+Correct on the prompt side — losing the question while keeping the answer is
+worse. The reply side needs a marker, not a silence.
+
+### Only the buffered output path persisted the answer
+
+`agent -m` streams by default. Appending the assistant entry in the buffered
+branch alone means the transcript recorded questions and no replies. Output mode
+and persistence are not obviously related, so a test that exercises one of them
+will not catch this. Test the default mode, not just the one under test.
+
+### An absent `--config` is not an empty path
+
+Collapsing `None` to `Path::new("")` to satisfy a `&Path` signature broke default
+config resolution: every run failed with "no config file found". `None` means
+"use the default path"; an empty path means "relative to the process CWD".
+
+This is the same class of bug as the empty `workspace` finding above, committed
+about an hour later. Keep `Option` through the call chain rather than collapsing
+it early to satisfy a signature.
+
+### A backtick-n inside a single-quoted PowerShell string is not a newline
+
+Doc updates silently did nothing. `.Replace("line one`nline two", …)` looks for
+a literal backtick-n that does not exist in the file, so the edit is a no-op and
+reports no error. The `.md` files stayed wrong while the commit message claimed
+to update them.
+
+Anything that edits files in bulk must verify the edit landed — check the result,
+not the exit code. A no-op write and a successful write are indistinguishable
+unless you look.

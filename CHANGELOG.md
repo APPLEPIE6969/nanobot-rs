@@ -93,7 +93,7 @@ repr.
 Types, config, bus, provider framework, CLI.
 ---
 
-## 0d3e91f - Persist one-shot turns to a session transcript
+## eef1eae - Persist one-shot turns to a session transcript
 
 `SessionStore` was tested but nothing in the product called it. `agent -m` now
 resolves the config path, replays up to 40 past entries, and appends both the
