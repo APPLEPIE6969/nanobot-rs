@@ -2,10 +2,55 @@
 
 A headless-first, self-hosted personal AI agent runtime in Rust, behaviorally equivalent to [HKUDS/nanobot](https://github.com/HKUDS/nanobot) v0.3.5, running as a long-running background process that reaches Telegram and 9 other chat platforms.
 
-- **Status:** plan approved, ready to execute
+- **Status:** Phase B complete. Phase C in progress (see §0).
 - **Spec source:** HKUDS/nanobot v0.3.5 (MIT, Python ≥3.11) — behavioral contract
 - **Channel source:** [open-vibe/nanobot-rs](https://github.com/open-vibe/nanobot-rs) (MIT) — 9 working channel implementations + NSSM service
 - **License:** MIT, with `NOTICE.md` crediting both upstream projects
+
+---
+
+## 0. Progress
+
+Recorded as of `bf5c424`. Counts are from `cargo test --workspace`.
+
+| Phase | State | Evidence |
+|---|---|---|
+| A - types, config, bus | done | config round-trips camelCase; `status` matches Python; provider precedence unit-tested |
+| B - providers | done (code) | request bodies match the Python capture for every implemented adapter; SigV4 `42/42` vs botocore; event-stream frames `11/11` |
+| C - tools + agent | in progress | see below |
+
+Phase C so far:
+
+- **Done** — `cast_params` and `validate_json_schema_value` ported and golden-tested
+  (53 Python-generated cases); `Tool` trait, `ToolRegistry`, adjacent-only batch
+  partitioning, stable result ordering; runner iteration loop with a reportable
+  exhausted-budget path; `read_file`/`list_dir`/`write_file`/`edit_file`; append-only
+  `SessionStore`.
+- **Verified live against NIM** — `agent -m` answers a turn; a multi-round tool turn
+  returns `4711` from a real `read_file`; two independent reads batched in one turn
+  return `4711,2024`.
+- **Not started** — `AgentLoop` (channel-facing turn: session/workspace scope, context
+  building, outbound publishing), compaction, hooks, injections, stream recovery,
+  malformed-tool-call retry, MCP.
+- **Not verified** — Anthropic, OpenAI, Azure and Bedrock against their real APIs.
+  Bedrock streaming is checked against botocore goldens only; no AWS credential is
+  configured. RSS is unmeasured for `agent -m`, which exits before the sampler can
+  read `WorkingSet64` - the measurement failure documented in `CLAUDE.md`, not a
+  small process.
+
+Two findings worth carrying forward:
+
+1. **Upstream reports 46 registry entries against our 45.** Backends are
+   `openai_compat` 38, `anthropic` 3, and one each of `azure_openai`, `bedrock`,
+   `openai_codex`, `xai_grok`, `github_copilot`. We implement the first three
+   families. Resolving the count is part of open question 5 below.
+2. **Upstream compaction is not a settled design.** It is a checkpoint/commit/replay
+   protocol spanning `session/manager.py`, `recovery.py` and `turn_continuation.py`,
+   and it is being actively refactored upstream with open bug reports (a compaction
+   deadlock where the summarisation call itself exceeds the budget, and a hidden
+   checkpoint marker delivered to users on Feishu). Porting it means re-deriving
+   against a moving target. `SessionStore::since_compaction` is shaped for it but the
+   protocol is not implemented.
 
 ---
 
