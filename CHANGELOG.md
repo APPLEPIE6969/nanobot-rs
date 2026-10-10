@@ -1,0 +1,93 @@
+# Changelog
+
+Newest first. `STATUS.md` says where things stand; `TRAPS.md` says why.
+
+Format: what changed, and what it means. Not a restatement of the diff.
+
+---
+
+## bcb7642 - Record Phase C progress in PLAN.md and add the PLAN.md rule
+
+`PLAN.md` still read "plan approved, ready to execute" after Phase B shipped.
+Adds `§0 Progress` separating done / verified-live / not-started / not-verified,
+carries forward the registry-count and upstream-compaction findings, and adds the
+CLAUDE.md rule that keeps it current.
+
+## bf5c424 - Workspace write tools and an append-only session store
+
+`write_file` and `edit_file` in their own module and their own risk review;
+`edit_file` refuses an ambiguous match and names the count. `SessionStore`
+appends JSONL and reads a bounded tail backwards in chunks.
+
+Two bugs found writing it: the backwards scan reversed the final result instead of
+each chunk (wrong for any single-chunk file), and `since_compaction` filtered out
+the checkpoint itself, dropping the unprocessed mid-turn delta.
+
+RSS unmeasured — `agent -m` exits before the sampler can read it.
+
+## d16fe0a - Real tools wired into the live path
+
+Every tool was a test stub and `agent -m` called `provider.complete` directly, so
+the whole tool path was unit-tested against mocks and never ran end to end. Adding
+`read_file`/`list_dir` and routing the CLI through the runner immediately exposed
+two provider bugs no fixture could have: tool results serialized with no
+`tool_call_id`, and tool result content dropped by the text-only flattener. Also
+fixed an empty `workspace` resolving against the process CWD.
+
+First live multi-tool turns: `4711`, and `4711,2024` batched.
+
+## a0ce65d - Agent runner iteration loop
+
+Re-derived from the architecture doc rather than ported from the 460-line
+upstream `_run_core`. The path worth care is the exhausted budget: a turn that
+ends in tool calls has produced no answer, so it makes one final tools-free
+request, and reports failure if that also fails rather than returning an empty
+string that looks like success.
+
+## 5163303 - Tool trait, registry, batch executor
+
+`read_only` defaults to `false` so a tool that never mentions the flags cannot be
+batched. Batching merges only adjacent safe calls; an unsafe call is a barrier.
+Results return in call order because the transcript binds each to its
+`tool_call_id`, so batches partition indices rather than names. Tool results
+capped at 16k characters with a visible marker.
+
+## 5a4e9fc - Bedrock streams through ConverseStream
+
+`supports_streaming()` true; buffered kept as a fallback for 404 only, because
+that means the feature is absent rather than the request refused. Shared signing
+between both routes.
+
+## 7de50e5 - AWS event-stream parser
+
+Binary `vnd.amazon.eventstream` decoder with botocore frame goldens, 11/11. Not
+yet reachable from `complete()` - see 5a4e9fc.
+
+## 9f3debf - Count SigV4 parity cases instead of stopping at the first mismatch
+
+A test that stops at the first mismatch cannot say how much is covered. Now
+reports 42/42.
+
+## 0d68c7e - Verify SigV4 against botocore, and fix the bug it found
+
+Canonical path and query were joined on one line. Real SigV4 is two lines, so
+every signed AWS request was wrong. Found only by diffing against botocore.
+
+## 27a7b04 - Phase C groundwork: cast_params and schema validation
+
+Ported from Python's `tools/schema.py` with goldens generated from upstream rather
+than hand-written. The goldens caught three wrong assumptions: `"5.7"` stays a
+string, floats are not coerced to integers, and dict stringification uses Python
+repr.
+
+## 9e3a9a6 - Phase B complete: request-body parity with upstream Python
+
+## 7e807ca - Capture upstream request bodies and close the parity gaps found
+
+## 6183385 - Bedrock adapter and the Phase B contract fixture harness
+
+## 0cce280 - Responses API and Azure OpenAI adapters
+
+## 2cb6392 - Initial commit: Phases A and B
+
+Types, config, bus, provider framework, CLI.
