@@ -10,6 +10,7 @@
 //! process that must respect the RSS budgets in `PLAN.md` §2.1.
 
 mod agent;
+mod gateway_cmd;
 mod status;
 
 use std::path::PathBuf;
@@ -59,6 +60,9 @@ enum Command {
         #[arg(long)]
         buffered: bool,
     },
+
+    /// Run the long-lived gateway. Headless: needs no TTY.
+    Gateway,
 }
 
 fn main() -> std::process::ExitCode {
@@ -171,6 +175,7 @@ fn load_dotenv_files() -> DotenvReport {
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Status => cmd_status(&cli),
+        Command::Gateway => gateway_cmd::run(&cli).await,
         Command::Agent { message, buffered } => {
             cmd_agent(cli.config.as_deref(), &cli.workspace, message, buffered).await
         }

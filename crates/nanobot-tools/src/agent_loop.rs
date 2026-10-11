@@ -75,6 +75,11 @@ pub struct TurnOutcome {
 }
 
 /// Drives turns.
+///
+/// Cloneable and cheap: every field is shared, including the stream counter.
+/// A cloned loop handing out the same stream id as its source would collide in
+/// exactly the chat it is meant to keep separate.
+#[derive(Clone)]
 pub struct AgentLoop {
     store: Arc<SessionStore>,
     provider: Arc<dyn Provider>,
@@ -85,7 +90,7 @@ pub struct AgentLoop {
     /// A counter, not a random id, because the value only has to be unique
     /// among streams *currently in flight* for one chat. Streams are keyed so
     /// concurrent replies in a chat do not interleave into each other's message.
-    stream_seq: std::sync::atomic::AtomicU64,
+    stream_seq: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl AgentLoop {
@@ -100,8 +105,13 @@ impl AgentLoop {
             provider,
             tools,
             config,
-            stream_seq: std::sync::atomic::AtomicU64::new(1),
+            stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
+    }
+
+    /// The model this loop talks to.
+    pub fn model_name(&self) -> &str {
+        &self.config.model
     }
 
     /// Resolves the session key for an inbound message.
@@ -142,6 +152,7 @@ impl AgentLoop {
             .unwrap_or_default();
         let mut messages: Vec<Message> = history.iter().map(entry_to_message).collect();
         messages.push(Message::user(&inbound.content));
+        let prompt_count = messages.len();
 
         // Recorded before the run, so a turn that fails still leaves the
         // question on disk. Losing the question while keeping the answer is
@@ -175,6 +186,12 @@ impl AgentLoop {
                 result.iterations
             ));
         }
+        // Tool traffic is persisted before the reply, so the transcript reads in the
+        // order it happened. A transcript that records only the questions and
+        // the final answer loses every fact the model learned along the way, so
+        // a later turn sees a conclusion with no evidence for it.
+        self.persist_tool_traffic(&key, &result.messages, prompt_count);
+
         if !result.content.trim().is_empty() {
             self.append(&key, "assistant", &result.content, &[]);
         } else if let Some(error) = &result.error {
@@ -203,6 +220,65 @@ impl AgentLoop {
             outbound,
             result,
         })
+    }
+
+    /// Records the assistant and tool messages the runner produced.
+    ///
+    /// Starts at `prompt_count` because everything before that is already on
+    /// disk -- replayed history plus this turn's question.
+    fn persist_tool_traffic(&self, key: &str, messages: &[Message], prompt_count: usize) {
+        for message in messages.iter().skip(prompt_count) {
+            let role = match message.role {
+                nanobot_types::Role::Tool => "tool",
+                nanobot_types::Role::Assistant => "assistant",
+                _ => continue,
+            };
+            let ids: Vec<String> = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    nanobot_types::ContentBlock::ToolResult { tool_use_id, .. } => {
+                        Some(tool_use_id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            if role == "assistant" {
+                // Only assistant turns that *called tools* are new here. The
+                // final reply is written separately, and writing it again would
+                // duplicate it in the transcript.
+                let called_a_tool = message
+                    .content
+                    .iter()
+                    .any(|block| matches!(block, nanobot_types::ContentBlock::ToolUse { .. }));
+                if !called_a_tool {
+                    continue;
+                }
+                let content = message.text();
+                if content.trim().is_empty() {
+                    continue;
+                }
+                self.append(key, role, &content, &[]);
+                continue;
+            }
+
+            let content = message
+                .content
+                .iter()
+                .filter_map(|block| match block {
+                    nanobot_types::ContentBlock::ToolResult { content, .. } => {
+                        Some(content.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            if content.trim().is_empty() {
+                continue;
+            }
+            self.append(key, role, &content, &ids);
+        }
     }
 
     /// Appends an entry, logging rather than failing the turn.

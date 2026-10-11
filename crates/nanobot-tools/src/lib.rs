@@ -3,6 +3,7 @@
 
 pub mod agent_loop;
 pub mod filesystem;
+pub mod gateway;
 pub mod registry;
 pub mod runner;
 pub mod schema;
@@ -11,6 +12,7 @@ pub mod write;
 
 pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools};
 pub use filesystem::read_only_tools;
+pub use gateway::{Gateway, GatewayError, ShutdownHandle};
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};

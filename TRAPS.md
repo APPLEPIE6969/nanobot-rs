@@ -229,3 +229,40 @@ persisted the reply, and `agent -m` streams by default.
 When an orchestration exists as more than one copy, the copies drift and
 the tests cover the one that is exercised. Collapse to one path and let the
 caller choose only the rendering.
+
+### A watch flag set with no receivers is a notification, not state
+
+`Sender::send` returns `Err` when the channel has no receivers and does
+*not* store the value. A shutdown flag written that way is lost whenever
+the stop is requested before the reader subscribes -- and the gateway
+then waits forever.
+
+`send_replace` updates the value unconditionally. If a flag means "the
+state is now X", it must latch; if it means "something happened", a
+dropped send is a bug worth knowing about.
+
+### A dropped sender closes a channel and looks like a clean shutdown
+
+Holding the only sender for a queue and then dropping it makes `recv`
+return `None`, which reads exactly like an orderly end of stream. The
+gateway printed its startup banner and exited zero without processing a
+message. Retain the sender for the lifetime of the consumer.
+
+### Publishing from a polling loop strands the last item
+
+Work handed to a task, with the result published by the polling loop,
+never gets published for the final item: after spawning, control returns
+to the wait with nothing left to wake it. Publish inside the task.
+
+### Dropping a message after receiving it loses it
+
+`recv` removes the message from the queue. Discarding it afterwards
+because the session is busy does not put it back -- the user's message is
+gone. Hold it and start it when the session frees.
+
+### Tool traffic must be persisted, not just the final answer
+
+A transcript holding only the questions and the reply loses everything the
+model learned. The next turn sees a conclusion with no evidence behind it
+and cannot check the work. Persist tool calls and results too, before the
+final reply so the transcript reads in the order it happened.

@@ -144,3 +144,36 @@ The CLI stopped duplicating the loop. It had two copies that had drifted:
 only the buffered branch persisted the reply.
 
 Verified live across two processes, both answering LOOP-OK.
+
+---
+
+## GATEWAY - Add the gateway composition root and the CLI command
+
+Long-lived and headless. Owns the bus and the loop, and pumps messages
+between them until Ctrl-C. One turn per session at a time, many sessions
+at once: a single task for every turn would let a slow provider call in
+one chat stall every other chat, which to a user reads as being down.
+
+`nanobot gateway` runs headless at **12.6 MB**, inside the <40 MB idle
+budget, and stops cleanly on Ctrl-C after draining in-flight turns rather
+than abandoning them.
+
+Four bugs, all found by running it rather than by reading it:
+
+- The gateway published replies from its reap loop. After spawning the
+  last task it returned to `select` and blocked, so the final reply was
+  never published. Publishing from inside the task fixed it.
+- A message arriving for a busy session was dropped. `recv` had already
+  removed it from the bus queue, so discarding it lost the user's message
+  entirely. Held messages now start when the session frees.
+- Tool traffic was never persisted. A transcript that recorded only the
+  questions and the final answer loses every fact the model learned, so a
+  later turn sees a conclusion with no evidence for it.
+- Shutdown requested before `run` began was silently lost: `watch::send`
+  fails without receivers and does not store the value. `send_replace`
+  makes the flag latched state instead of a notification.
+
+Also: `Gateway` retains its `InboundSink`. Dropping the only sender closes
+the inbound queue, and `recv` then returns `None` -- indistinguishable
+from a clean shutdown, so the gateway started, printed its banner, and
+exited zero without processing anything.

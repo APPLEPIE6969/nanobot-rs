@@ -421,6 +421,20 @@ impl MessageBus {
     pub fn sink(&self) -> InboundSink {
         InboundSink::new(Arc::clone(&self.inner))
     }
+
+    /// Publishes a reply for delivery through a channel.
+    ///
+    /// Delegates to the sink because the bus owns the outbound sender. Exposed
+    /// here as well so a composition root can publish without holding a sink it
+    /// only intends to use for outbound traffic.
+    pub fn publish_outbound(&self, msg: OutboundMessage) -> Result<(), NoSubscriber> {
+        self.sink().publish_outbound(msg)
+    }
+
+    /// Subscribes to outbound messages.
+    pub fn subscribe_outbound(&self) -> broadcast::Receiver<OutboundMessage> {
+        self.sink().subscribe_outbound()
+    }
 }
 
 impl Default for MessageBus {
