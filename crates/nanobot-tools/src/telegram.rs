@@ -154,15 +154,70 @@ pub fn send_request_body(message: &OutboundMessage, reply_to: Option<i64>) -> Va
         body["reply_to_message_id"] = json!(reply);
     }
     // Convert rather than just enabling a parse mode: a model writes
-    // CommonMark (`**bold**`, `# heading`), and MarkdownV2 has neither.
-    // Sent verbatim it renders as literal asterisks; with parse_mode set and
-    // no conversion, Telegram rejects the whole message on the first
-    // reserved character.
-    body["parse_mode"] = json!("MarkdownV2");
-    body["text"] = json!(crate::markdown::to_markdown_v2(&message.content));
+    // CommonMark (`**bold**`, `# heading`), which Telegram renders
+    // literally. HTML over MarkdownV2 because it reserves three characters
+    // against MarkdownV2's eighteen, and one unescaped character makes
+    // Telegram reject the whole reply -- the worse the failure, the more
+    // model-shaped the text. Upstream nanobot makes the same choice.
+    body["parse_mode"] = json!("HTML");
+    body["text"] = json!(crate::markdown::to_telegram_html(&message.content));
     body
 }
 
+/// Whether the content contains a GFM pipe table.
+///
+/// A table is a header row of pipes followed by a delimiter row such as
+/// `|---|---|`. This decides *how* a reply is sent, not what it contains: rich
+/// messages render tables natively but cannot be edited in place, so a reply
+/// with a table is sent rather than streamed.
+pub fn has_markdown_table(text: &str) -> bool {
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if !trimmed.contains('|') {
+            continue;
+        }
+        // The next non-empty line must be the delimiter row: pipes, dashes,
+        // and an optional colon for alignment.
+        let Some(next) = lines.find(|l| !l.trim().is_empty()) else {
+            return false;
+        };
+        let delimiter = next.trim();
+        if delimiter.contains('|')
+            && delimiter.contains('-')
+            && delimiter.trim_matches('|').split('|').all(|cell| {
+                let cell = cell.trim().trim_matches(':');
+                !cell.is_empty() && cell.chars().all(|c| c == '-')
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builds a `sendRichMessage` body.
+///
+/// Raw model markdown goes through untouched. Telegram's own parser renders
+/// GFM, including pipe tables as bordered, striped blocks -- so unlike
+/// `sendMessage` this needs no conversion step at all, and therefore cannot be
+/// defeated by a reserved character the converter forgot to escape.
+///
+/// Rich messages cannot be edited, so these are finals only. See
+/// [`has_markdown_table`].
+pub fn rich_request_body(message: &OutboundMessage) -> Value {
+    let mut body = json!({
+        "chat_id": message.chat_id,
+        "rich_message": { "markdown": message.content },
+    });
+    if let Some(thread) = message.metadata.get("message_thread_id") {
+        body["message_thread_id"] = thread.clone();
+    }
+    body
+}
+
+/// Rich messages allow more text than `sendMessage`.
+pub const RICH_MAX_LEN: usize = 32_768;
 /// Builds a body without `parse_mode`, for the plain-text retry.
 ///
 /// Losing formatting is a far better outcome than losing the reply: Telegram
@@ -466,5 +521,82 @@ mod tests {
     #[test]
     fn redaction_leaves_an_unexpected_url_alone() {
         assert_eq!(redact("https://example.com/x"), "https://example.com/x");
+    }
+}
+
+#[cfg(test)]
+mod rich_tests {
+    use super::*;
+    use nanobot_types::OutboundMessage;
+
+    fn msg(text: &str) -> OutboundMessage {
+        OutboundMessage::text("telegram", "4242", text)
+    }
+
+    /// The `sendMessage` ceiling, for comparison.
+    const PLAIN_LIMIT: usize = 4096;
+
+    #[test]
+    fn a_pipe_table_with_a_delimiter_row_is_detected() {
+        let text = "| Item | Price |\n|------|-------|\n| ham  | $3.99 |";
+        assert!(has_markdown_table(text));
+    }
+
+    #[test]
+    fn alignment_markers_are_accepted() {
+        assert!(has_markdown_table("| a | b |\n|:--|--:|\n| 1 | 2 |"));
+        assert!(has_markdown_table("| a | b |\n| :--- | ---: |\n| 1 | 2 |"));
+    }
+
+    #[test]
+    fn a_piped_line_without_a_delimiter_is_not_a_table() {
+        // A single row of pipes is prose, not a table. Gating on this keeps
+        // ordinary replies on the streaming path, where they can be edited.
+        assert!(!has_markdown_table("| a | b |\n| 1 | 2 |"));
+        assert!(!has_markdown_table("value | other | value |"));
+    }
+
+    #[test]
+    fn a_separator_without_a_header_is_not_a_table() {
+        assert!(!has_markdown_table("|---|---|\n| 1 | 2 |"));
+    }
+
+    #[test]
+    fn ordinary_prose_is_not_a_table() {
+        assert!(!has_markdown_table("Just a normal reply with | a pipe."));
+        assert!(!has_markdown_table(""));
+    }
+
+    #[test]
+    fn a_table_anywhere_in_a_long_reply_is_found() {
+        let text = "Intro paragraph.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nClosing.";
+        assert!(has_markdown_table(text));
+    }
+
+    #[test]
+    fn the_rich_body_passes_markdown_through_unconverted() {
+        // The point of rich messages: Telegram's own parser handles the GFM,
+        // so there is no conversion step to get wrong.
+        let mut message = msg("**bold** & <tag>");
+        message
+            .metadata
+            .insert("message_thread_id".into(), json!(11));
+        let body = rich_request_body(&message);
+        assert_eq!(body["rich_message"]["markdown"], "**bold** & <tag>");
+        assert_eq!(body["chat_id"], "4242");
+        assert_eq!(body["message_thread_id"], json!(11));
+        assert!(
+            body.get("parse_mode").is_none(),
+            "rich messages carry markdown, not a parse mode"
+        );
+    }
+
+    #[test]
+    fn the_rich_limit_is_larger_than_the_plain_one() {
+        // Both are documented API limits, pinned so a change to either is deliberate.
+        // The rich path's ceiling is eight times the plain one, which is why a
+        // long answer with a table is not split into eight messages.
+        assert_eq!(RICH_MAX_LEN, 32_768);
+        assert_eq!(PLAIN_LIMIT, 4096);
     }
 }

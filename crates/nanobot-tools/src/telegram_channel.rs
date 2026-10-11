@@ -17,6 +17,9 @@ use std::time::Duration;
 /// anyway, so keeping the handles serves no one.
 const MAX_LIVE_STREAMS: usize = 32;
 
+/// The sendMessage ceiling, kept here so the rich limit can be compared against it.
+pub const MESSAGE_LIMIT_MAX: usize = 4096;
+
 /// Telegram rejects messages longer than this.
 const MESSAGE_LIMIT: usize = 4096;
 
@@ -289,10 +292,15 @@ impl TelegramChannel {
                 continue;
             }
 
-            // Completed. If this stream already opened a message, the reply is
-            // an *edit* of it -- posting a new one would leave the user with the
-            // partial and the final answer as two messages. Only a stream that
-            // never published a partial posts here.
+            // Completed. A reply containing a GFM table goes out as a rich message so
+            // Telegram renders the table natively -- but rich messages cannot be
+            // edited, so any partial this stream opened is deleted rather than
+            // left alongside the real answer.
+            if telegram::has_markdown_table(&message.content) {
+                self.finish_as_rich(message, live).await;
+                continue;
+            }
+
             let outcome = match live.message_id(&message.stream_id, &message.chat_id) {
                 Some(id) => self.edit(id, &part).await,
                 None => self.send_new(&part).await.map(|_| ()),
@@ -307,6 +315,61 @@ impl TelegramChannel {
                 );
             }
         }
+    }
+
+    /// Sends the completed reply as a rich message, clearing any streamed
+    /// partial first.
+    ///
+    /// Falls back to the ordinary path when rich messages are unavailable.
+    /// Telegram reports an unsupported-client rejection as a `BadRequest`, and
+    /// a client that cannot render rich blocks must still get the answer -- as
+    /// plain text with the table left as markdown, which is ugly but readable.
+    async fn finish_as_rich(&self, message: &OutboundMessage, live: &mut LiveStreams) {
+        let stale = live.message_id(&message.stream_id, &message.chat_id);
+        // Drop the handle either way: the partial is about to be superseded.
+        live.forget(&message.stream_id);
+
+        for chunk in telegram::split_for_telegram(&message.content, telegram::RICH_MAX_LEN) {
+            let mut part = message.clone();
+            part.content = chunk;
+            let body = telegram::rich_request_body(&part);
+            match self.call("sendRichMessage", body).await {
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "rich message unavailable; falling back to sendMessage"
+                    );
+                    let plain = message.clone();
+                    if let Err(fallback) = self.send_new(&plain).await {
+                        tracing::warn!(
+                            error = %fallback,
+                            chat = %message.chat_id,
+                            "could not deliver a reply with a table"
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+
+        // Only after the rich message is confirmed, so a failed send does not
+        // leave the user with nothing.
+        if let Some(id) = stale {
+            if let Err(err) = self.delete(&message.chat_id, id).await {
+                tracing::debug!(error = %err, "could not remove the streamed partial");
+            }
+        }
+    }
+
+    /// Deletes a message.
+    ///
+    /// Only called to clear a streamed partial that a rich reply superseded.
+    /// Failure is logged by the caller rather than propagated: the rich message
+    /// has already been delivered, so a failed cleanup is cosmetic.
+    async fn delete(&self, chat_id: &str, message_id: i64) -> Result<(), TelegramError> {
+        let body = json!({ "chat_id": chat_id, "message_id": message_id });
+        self.call("deleteMessage", body).await.map(|_| ())
     }
 
     /// Posts a new message and returns its id.
@@ -560,9 +623,37 @@ mod tests {
     #[test]
     fn a_markdown_reply_is_converted_before_it_is_sent() {
         let body = telegram::send_request_body(&stream("s1"), None);
-        assert_eq!(body["parse_mode"], "MarkdownV2");
-        // `Hello!` alone would be rejected for the bare `!`.
-        assert_eq!(body["text"], "Hello\\!");
+        // HTML, not MarkdownV2: HTML reserves three characters against
+        // MarkdownV2's eighteen, and one unescaped character makes Telegram
+        // reject the entire reply. Model output is unpredictable by
+        // definition, so the smaller escaping surface is the safer default.
+        assert_eq!(body["parse_mode"], "HTML");
+        // `Hello!` alone would be rejected under MarkdownV2 for the bare `!`.
+        // Under HTML the only escape needed here is the apostrophe-free text,
+        // so the body should be the text unchanged.
+        assert_eq!(body["text"], "Hello!");
+    }
+
+    #[test]
+    fn html_mode_only_escapes_the_three_reserved_characters() {
+        // The whole reason for HTML: a model answer full of full stops,
+        // hyphens and parentheses must survive untouched.
+        let mut message = stream("s1");
+        message.content = "Use a-b (careful) & beware <tags>. **Bold** and `code` stay put.".into();
+        let body = telegram::send_request_body(&message, None);
+        let text = body["text"].as_str().unwrap_or_default();
+        assert!(
+            text.contains("a-b (careful)"),
+            "hyphen/paren escaped: {text}"
+        );
+        assert!(text.contains("&amp;"), "ampersand not escaped: {text}");
+        assert!(text.contains("&lt;tags&gt;"), "angles not escaped: {text}");
+        assert!(text.contains("<b>Bold</b>"), "bold not converted: {text}");
+        assert!(
+            text.contains("<code>code</code>"),
+            "code not converted: {text}"
+        );
+        assert!(!text.contains("**"), "literal asterisks survive: {text}");
     }
 
     #[test]

@@ -59,7 +59,13 @@ Live against Telegram (bot `@nanobot_rust_bot`, allow-listed to one account):
 getMe                                                       ok
 18 queued messages                                          all received
 telegram -> bus -> loop -> provider -> telegram            reply delivered
+streaming partials                                          render and revise in place
+markdown (HTML mode)                                        bold, headings, code, links
 ```
+
+Streaming is confirmed: the reply appears early and revises in place, as one
+message, with no duplicates. Partials throttle at 700 ms and a run with no
+traffic produces no warnings.
 
 Live against OpenRouter, model `apodex/apodex-1.1-mini:free` (free tier):
 
@@ -80,10 +86,11 @@ Stated plainly so it is not mistaken for done:
 - **RSS.** `agent -m` exits before the sampler can read `WorkingSet64`. Binary is
   3.9 MB, but binary size is not RSS and no RSS figure should be quoted.
 - **Compaction**, in any form. Not implemented.
-- **Streaming rendering.** Deltas now reach Telegram as in-place edits, but
-  nobody has confirmed a partial actually renders on screen. Whether the 700ms
-  throttle trips Telegram's per-chat edit rate limit on a long answer is also
-  unmeasured — watch for `could not update a streaming reply` in the log.
+- **Native table rendering.** `sendRichMessage` is implemented and the method is
+  confirmed to exist against the live API (`400 chat not found`, versus `404 Not
+  Found` for a deliberate typo). No answer containing a table has been sent yet,
+  so native rendering is unconfirmed on screen. The sendMessage fallback is
+  untested because it has not been triggered.
 - **Gateway RSS under load.** 12.7 MB is an idle reading with no traffic.
 - **Session survives restart.** Verified live: `agent -m` persists a transcript and a
   later, separate process recalls from it. The replay window is bounded at 40

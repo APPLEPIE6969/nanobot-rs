@@ -363,3 +363,20 @@ so the reply posts as a second message. The handle must outlive the final edit.
 
 Falling back to escaped plain text costs some formatting. Throwing costs the
 user the whole answer. Always degrade.
+
+### A 404 on one method does not prove the capability is absent
+
+Concluding "rich messages cannot be edited" from `editRichMessage` returning 404
+was wrong. Rich messages are edited through `editMessageText` with a
+`rich_message` field. A missing method name proves only that no method by that
+name exists, not that the capability is unavailable.
+
+Probe a *known-good* call alongside the failing one so the two are comparable,
+and check the docs before inferring a design constraint from a status code.
+
+### Grepping a binary for a short string is unreliable
+
+Scanning the exe for `MarkdownV2` reported absent while the feature worked, and
+`rich_message` reports absent now. Short literals get pooled or stored where a
+naive ASCII scan misses them. Use it to form a hypothesis, never to conclude a
+feature is missing -- and never as a substitute for a behavioural test.

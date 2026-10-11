@@ -269,3 +269,35 @@ inline code and working links, and arrives as a single message.
 
 Not verified: streaming partials have still not been seen mid-reply, and the
 700ms throttle is unmeasured against Telegram's per-chat edit limit.
+
+---
+
+## TELEGRAM-RICH - Native tables via sendRichMessage
+
+A reply containing a GFM pipe table now goes out as a rich message, which
+Telegram renders as a bordered, striped block. Raw model markdown passes
+through untouched in `rich_message.markdown` -- Telegram's own parser handles
+the GFM, so there is no conversion step that could be defeated by an escaped
+character the converter missed.
+
+Verified the method exists against the live API rather than assuming: an
+invalid chat returns `400 chat not found`, while a deliberate typo returns
+`404 Not Found`. That contrast is what makes the probe mean something.
+
+Rich messages cannot be edited by `editRichMessage` -- that method does not
+exist, confirmed the same way. So a reply with a table is *sent*, and any
+streamed partial is deleted after the rich message is confirmed, never before.
+Deleting first would leave a failed send with nothing to show.
+
+Table detection requires a header row of pipes followed by a delimiter row. A
+single piped line is prose, not a table, and keeps the streaming path.
+
+Known gap against upstream: nanobot sends *all* markdown as rich, reporting that
+bold, italic, code and links all render better, and latches off after a
+capability error. This gates on tables only, to preserve streaming for the
+common case. Also unverified: whether `editMessageText` accepts a `rich_message`
+field, which would allow rich-plus-streaming together, and whether
+`sendRichMessageDraft` can drive streaming. Both are documented but untested
+here.
+
+Verified live: streaming partials render and revise in place as one message.

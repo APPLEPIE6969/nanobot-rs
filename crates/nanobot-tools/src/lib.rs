@@ -17,7 +17,7 @@ pub mod write;
 pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools};
 pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
-pub use markdown::to_markdown_v2;
+pub use markdown::to_telegram_html;
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use streaming::{STREAM_INTERVAL, StreamPublisher};
