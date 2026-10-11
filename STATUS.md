@@ -1,7 +1,7 @@
 # Status and handoff
 
-Read this first; `PLAN.md` has the full plan and `TRAPS.md` has the reasons behind
-past decisions.
+Read this first. `PLAN.md` has the plan, `GAPS.md` has the gap analysis
+against upstream, and `TRAPS.md` has the reasons behind past decisions.
 
 ---
 
@@ -128,3 +128,4 @@ files in the same commit:
 | `STATUS.md` | this file - where things stand right now |
 | `TRAPS.md` | bugs found and why the obvious fix is wrong |
 | `CHANGELOG.md` | what changed, per commit |
+| `GAPS.md` | what is still missing against upstream |
