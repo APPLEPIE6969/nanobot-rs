@@ -42,6 +42,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_tokens: Some(config.agents.defaults.max_tokens),
             history_messages: nanobot_tools::agent_loop::DEFAULT_HISTORY_MESSAGES,
         },
+        workspace_root(&config),
     );
 
     let bus = MessageBus::new();

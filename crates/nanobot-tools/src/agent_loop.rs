@@ -14,6 +14,7 @@
 //! type constructible in a test with no transport and no channel, which is what
 //! makes the routing decisions below testable at all. Publishing is the
 //! caller's job and belongs in the composition root.
+use crate::prompts::{PromptContext, build_system_prompt};
 use crate::registry::ToolRegistry;
 use crate::runner::{self, AgentRunResult, AgentRunSpec, RunStopReason};
 use nanobot_bus::{SessionStore, session_key, session_store::TranscriptEntry};
@@ -85,6 +86,9 @@ pub struct AgentLoop {
     provider: Arc<dyn Provider>,
     tools: Arc<ToolRegistry>,
     config: LoopConfig,
+    /// Where the agent's tools are rooted. The system prompt tells the model this,
+    /// so it must be the same path the tools actually use.
+    workspace: std::path::PathBuf,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -99,11 +103,13 @@ impl AgentLoop {
         provider: Arc<dyn Provider>,
         tools: Arc<ToolRegistry>,
         config: LoopConfig,
+        workspace: std::path::PathBuf,
     ) -> Self {
         Self {
             store,
             provider,
             tools,
+            workspace,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -131,6 +137,19 @@ impl AgentLoop {
         session_key::derive(&inbound.channel, &inbound.chat_id)
     }
 
+    /// The system prompt for a turn on this channel.
+    ///
+    /// Public so the CLI and the gateway can preview it, and so tests can assert
+    /// on what the model is actually told without running a turn.
+    pub fn system_prompt_for(&self, inbound: &InboundMessage) -> String {
+        let ctx = PromptContext::detect(
+            &inbound.channel,
+            &self.workspace,
+            self.tools.names().iter().map(|n| n.to_string()).collect(),
+        );
+        build_system_prompt(&ctx)
+    }
+
     /// Runs one turn.
     pub async fn handle(
         &self,
@@ -150,7 +169,11 @@ impl AgentLoop {
             .store
             .tail(&key, self.config.history_messages)
             .unwrap_or_default();
-        let mut messages: Vec<Message> = history.iter().map(entry_to_message).collect();
+        // Rebuilt per turn and never persisted. It depends on the model, the
+        // workspace and the channel, so a stored copy would replay a stale prompt
+        // and grow every session file.
+        let mut messages: Vec<Message> = vec![Message::system(self.system_prompt_for(inbound))];
+        messages.extend(history.iter().map(entry_to_message));
         messages.push(Message::user(&inbound.content));
         let prompt_count = messages.len();
 
@@ -424,6 +447,7 @@ mod tests {
                 max_tokens: None,
                 history_messages: 40,
             },
+            dir.to_path_buf(),
         );
         (loop_, held)
     }
@@ -624,6 +648,7 @@ mod tests {
                 max_tokens: None,
                 history_messages: 40,
             },
+            tmp.0.clone(),
         );
 
         let mut sink = nanobot_provider::NullSink;

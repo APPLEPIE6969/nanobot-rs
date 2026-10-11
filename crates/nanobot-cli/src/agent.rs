@@ -235,6 +235,7 @@ pub async fn run_once(
             max_tokens: build_settings(config).max_tokens,
             history_messages: HISTORY_MESSAGES,
         },
+        workspace_root(config),
     );
 
     let inbound = InboundMessage {

@@ -5,6 +5,7 @@ pub mod agent_loop;
 pub mod filesystem;
 pub mod gateway;
 pub mod markdown;
+pub mod prompts;
 pub mod registry;
 pub mod runner;
 pub mod schema;
@@ -18,6 +19,7 @@ pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools
 pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
 pub use markdown::to_telegram_html;
+pub use prompts::{PromptContext, build_system_prompt};
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use streaming::{STREAM_INTERVAL, StreamPublisher};

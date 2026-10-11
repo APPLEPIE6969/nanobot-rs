@@ -380,3 +380,20 @@ Scanning the exe for `MarkdownV2` reported absent while the feature worked, and
 `rich_message` reports absent now. Short literals get pooled or stored where a
 naive ASCII scan misses them. Use it to form a hypothesis, never to conclude a
 feature is missing -- and never as a substitute for a behavioural test.
+
+### There is no runtime OS query in Rust stdlib
+
+Upstream nanobot uses Python's `platform.system()`, which asks the running
+machine. Rust's `std::env::consts::OS` is a compile-time constant and answers a
+different question: what the binary was *built* for. They agree on every native
+build and diverge only under emulation.
+
+Do not assume a crate closes this. `sysinfo` 0.37 was tried and has no
+`os_distribution` at all -- zero occurrences in the source. Adding the
+dependency, finding the API missing, and reverting cost more than the
+difference is worth: the divergence cannot occur on a natively built
+deployment.
+
+The stdlib constant stays, and the divergence is documented rather than hidden.
+Anyone who genuinely needs runtime detection -- an emulated deployment -- should
+know it is a deliberate gap, not an oversight.

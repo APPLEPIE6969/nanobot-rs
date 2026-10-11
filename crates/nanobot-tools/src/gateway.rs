@@ -405,6 +405,7 @@ mod tests {
                 max_tokens: None,
                 history_messages: 40,
             },
+            dir.to_path_buf(),
         );
         (agent, held)
     }
@@ -436,7 +437,9 @@ mod tests {
         let reply = next_outbound(&mut rx).await;
         assert_eq!(reply.channel, "telegram");
         assert_eq!(reply.chat_id, "1");
-        assert_eq!(reply.content, "re: hello");
+        // The provider echoes the whole request, which now begins with the system
+        // prompt. Assert on the user text, not the echo shape.
+        assert!(reply.content.contains("hello"), "{}", reply.content);
         assert!(reply.stream_id.is_some());
 
         shutdown.shutdown();
@@ -534,7 +537,7 @@ mod tests {
 
         // Draining means the reply still arrives.
         let reply = next_outbound(&mut rx).await;
-        assert_eq!(reply.content, "re: slow");
+        assert!(reply.content.contains("slow"), "{}", reply.content);
         tokio::time::timeout(std::time::Duration::from_secs(5), worker)
             .await
             .unwrap()
@@ -563,8 +566,11 @@ mod tests {
 
         let recorded = provider.turns.lock().unwrap().clone();
         assert_eq!(recorded.len(), 2);
+        // Turn 1 answered with an echo of the whole request, which begins with
+        // the system prompt. Turn 2 must see turn 1's *user text* in its
+        // transcript, which is what proves history carried.
         assert!(
-            recorded[1].0.contains("re: first"),
+            recorded[1].0.contains("first"),
             "turn 2 did not see turn 1: {}",
             recorded[1].0
         );
@@ -663,6 +669,7 @@ mod tests {
                 max_tokens: None,
                 history_messages: 40,
             },
+            tmp.0.clone(),
         );
 
         let gateway = Gateway::new(MessageBus::with_limits(16, 600));
