@@ -48,21 +48,41 @@ impl PromptContext {
     }
 }
 
-/// The OS this binary was built for.
+/// Detects the OS at runtime.
 ///
-/// Upstream calls Python's `platform.system()`, which asks the running machine.
-/// Rust's `std::env::consts::OS` is a compile-time constant answering a
-/// different question: what the binary was *built* for. They agree on every
-/// native build and diverge only under emulation -- a Windows binary under Wine
-/// reports `windows` here and `Linux` upstream.
+/// Upstream calls Python's `platform.system()`, which asks the machine the bot
+/// is running on. Rust's `std::env::consts::OS` is a compile-time constant and
+/// answers a different question: what this binary was *built* for. They agree on
+/// every native build and diverge only under emulation -- a Windows binary under
+/// Wine on Linux would report `windows` from the constant and `Linux` here.
 ///
-/// Matching upstream at runtime needs a crate that exposes it. `sysinfo` 0.37,
-/// the obvious candidate, has no `os_distribution` at all, so adopting it means
-/// hunting for another dependency to fix a difference that cannot occur on a
-/// natively built deployment. Recorded in `TRAPS.md` rather than silently
-/// diverging.
+/// Runtime is the right answer for this prompt, because the prompt tells the
+/// model which shell commands exist, and under emulation the commands come from
+/// the machine underneath, not from the build target.
+///
+/// `os_info` supplies it. `sysinfo` was tried first and has no such API at all,
+/// which is noted so nobody repeats the experiment.
 fn detect_os() -> String {
-    std::env::consts::OS.to_string()
+    use os_info::Type;
+    let name = match os_info::get().os_type() {
+        Type::Unknown => "",
+        Type::Windows | Type::Cygwin => "windows",
+        Type::Macos | Type::Ios | Type::Emscripten => "macos",
+        Type::FreeBSD | Type::MidnightBSD | Type::DragonFly => "freebsd",
+        Type::OpenBSD => "openbsd",
+        Type::NetBSD => "netbsd",
+        Type::HardenedBSD => "hardenedbsd",
+        Type::Illumos => "illumos",
+        Type::Redox => "redox",
+        Type::AIX => "aix",
+        Type::Android => "android",
+        // Every remaining variant is a Linux distribution -- Ubuntu, Fedora,
+        // Alpine and the rest. The prompt needs the family, not the
+        // distribution: telling a model it is on "Alpine" implies a package
+        // manager it may not have.
+        _ => "linux",
+    };
+    name.to_string()
 }
 
 /// Builds the system prompt.
@@ -257,5 +277,24 @@ mod tests {
         let prompt = build_system_prompt(&c);
         assert!(!prompt.contains("Platform:"), "{prompt}");
         assert!(prompt.contains("## Runtime"), "{prompt}");
+    }
+
+    #[test]
+    fn runtime_detection_names_the_running_os() {
+        let os = detect_os();
+        assert!(!os.trim().is_empty(), "runtime detection returned nothing");
+        // A bare name, not a marketing string: the prompt tells the model
+        // which commands exist, and "Windows 11" invites version-specific
+        // behaviour the model cannot verify.
+        assert!(!os.contains(' '), "expected a bare OS name, got {os:?}");
+    }
+
+    #[test]
+    fn detection_agrees_with_the_build_target_on_a_native_build() {
+        // They differ only under emulation. Asserting they agree catches a
+        // mapping mistake -- mapping Windows to "macos" would pass the first
+        // test and fail this one.
+        let os = detect_os();
+        assert_eq!(os, std::env::consts::OS, "runtime OS disagrees with target");
     }
 }

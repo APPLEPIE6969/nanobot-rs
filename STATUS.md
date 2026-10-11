@@ -15,13 +15,20 @@ against upstream, and `TRAPS.md` has the reasons behind past decisions.
 | D - gateway + channels | Telegram works end to end; pairing absent |
 | E+ - API, service, MCP, cron, UI | not started |
 
-**Next piece: the system prompt.** `AgentLoop` sends no system prompt at all, so
-the bot has no identity and answers generically -- the most visible gap. Then a
-minimal slash-command set (`/help`, `/status`, `/new`, `/stop`, `/history`),
-then compaction -- both the `/compact` command and the agent self-compacting
-when the request it is about to send does not fit. `GAPS.md` has the revised
-priority, the full inventory, and the design notes for compaction (including a
-replay bug in `SessionStore::since_compaction` that would drop the summary).
+**The system prompt is built and live.** `prompts.rs` builds it per turn from the
+tool registry rather than a hardcoded list, and `AgentLoop` prepends it. Verified
+live: the agent reports its platform and workspace correctly, so identity is
+reaching the model rather than sitting in a file. Platform detection is a real
+runtime query via `os_info`, matching upstream's `platform.system()` instead of
+the compile-time `std::env::consts::OS`.
+
+**Next piece: a minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
+`/history`). `/stop` has no mechanism yet -- the gateway cannot cancel an
+in-flight turn. Then compaction -- both the `/compact` command and the agent
+self-compacting when the request it is about to send does not fit. `GAPS.md` has
+the revised priority, the full inventory, and the design notes for compaction
+(including a replay bug in `SessionStore::since_compaction` that would drop the
+summary).
 
 **Message coalescing:** a burst of messages currently gets one reply each -- 18
 messages produced 18 replies in about a second. A run of messages for one session
@@ -44,7 +51,7 @@ Commands actually run, and what they said.
 cargo fmt --all --check                                    0
 cargo clippy --workspace --all-targets -- -D warnings      0
 cargo build --workspace                                    0
-cargo test --workspace                                     483 passed
+cargo test --workspace                                     529 passed
 ```
 
 Live against NVIDIA NIM (`.env` credential):
@@ -55,6 +62,22 @@ read_file on tool-probe.txt                                4711
 two reads batched in one turn                              4711,2024
 session recalled across two processes                      LOOP-OK
 ```
+
+Live against OpenRouter, free model `apodex/apodex-1.1-mini:free`:
+
+```
+raw HTTPS to /chat/completions                             HTTP 200
+agent -m "Reply with exactly: OK"                          OK
+agent -m "State your platform and workspace"               windows, C:\Users\jimjo\.nanobot/workspace
+```
+
+That last one is the system-prompt check. The platform is runtime-detected, so
+it is evidence the prompt is reaching the model rather than sitting in a file.
+
+It only worked after clearing a stale `OPENROUTER_API_KEY` from the machine
+environment. That variable outranks `.env` by design, so the binary sent the old
+key and got an opaque 401 while the same key from the file worked over raw
+HTTPS. See `TRAPS.md`.
 
 `nanobot gateway` starts headless with no TTY, holds **12.7 MB** (budget: under
 40 MB idle), and stops on Ctrl-C after draining in-flight turns.

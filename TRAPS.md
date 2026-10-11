@@ -388,12 +388,39 @@ machine. Rust's `std::env::consts::OS` is a compile-time constant and answers a
 different question: what the binary was *built* for. They agree on every native
 build and diverge only under emulation.
 
-Do not assume a crate closes this. `sysinfo` 0.37 was tried and has no
-`os_distribution` at all -- zero occurrences in the source. Adding the
-dependency, finding the API missing, and reverting cost more than the
-difference is worth: the divergence cannot occur on a natively built
-deployment.
+`sysinfo` does **not** close this. Version 0.37 has no `os_distribution` at all
+-- zero occurrences in the source, and `refresh_os` with it. Adding it, finding
+the API missing, and reverting is a dead end.
 
-The stdlib constant stays, and the divergence is documented rather than hidden.
-Anyone who genuinely needs runtime detection -- an emulated deployment -- should
-know it is a deliberate gap, not an oversight.
+`os_info` does. `os_info::get().os_type()` returns a `Type` with roughly sixty
+variants, most of which are individual Linux distributions. Match the handful
+that matter and let the rest fall through to `linux` -- the prompt needs the
+family, not the distro, because "Alpine" implies a package manager the model
+cannot verify. Two traps inside that enum: the BSD variants are `FreeBSD` and
+`NetBSD`, not `FreeBsd`; and there is no `Solaris` or `Haiku` variant.
+
+Watch for the arm returning `String` from one branch and `&str` from another.
+That does not compile.
+
+### A stale machine-level credential silently outranks `.env`
+
+The real environment always wins over `.env`, by design -- so
+`OPENROUTER_API_KEY=... nanobot agent -m` overrides the file, which is what the
+shell convention demands. The cost is that a variable set once in the machine
+environment outranks the file *forever*, with no warning and no obvious source.
+
+The symptom looks like a bad key: `HTTP 401: User not found.` The same key read
+straight out of `.env` works over raw HTTP, which sends you hunting through the
+provider adapter for a bug that is not there.
+
+`dotenvy::from_path` reports how many variables it skipped as already set, at
+debug level. `-- .env .env (8 variable(s), 2 already in the environment)` names
+the file and the count but not which variables. Diff the two lengths against the
+file to find the culprit:
+
+    foreach ($k in $file.Keys) {
+      $envv = [Environment]::GetEnvironmentVariable($k)
+      if ($null -ne $envv -and $envv -ne $file[$k]) { "stale: $k" }
+    }
+
+Never print the value while diagnosing. Print lengths and an equality flag.

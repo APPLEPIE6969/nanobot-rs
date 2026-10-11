@@ -21,6 +21,10 @@ tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+# Runtime OS detection for the system prompt, matching upstream's
+# `platform.system()`. See prompts::detect_os for why the stdlib constant
+# is not enough.
+os_info.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -4,7 +4,50 @@ Newest first. `STATUS.md` says where things stand; `TRAPS.md` says why.
 
 Format: what changed, and what it means. Not a restatement of the diff.
 
+Note: every heading below this one reads `???????` instead of a date. That damage
+predates this entry and was left alone rather than guessed at -- the real dates
+are recoverable from `git log`, but a guess is worse than a visible blank. New
+entries carry real dates.
+
 ---
+
+## 2026-10-11 - Runtime OS detection via os_info, and the credential that beat .env
+
+Asked to match upstream's `platform.system()` rather than settle for
+`std::env::consts::OS`. It now matches.
+
+`os_info::get().os_type()` gives a real runtime answer. The enum is the awkward
+part: ~60 variants, most of them individual Linux distributions. Match the few
+that matter, let the rest fall through to `linux`, since the prompt needs the
+family -- "Alpine" implies a package manager the model cannot verify.
+
+Verified live, not just by unit test. Asked the agent to state its platform and
+workspace; it answered `windows, C:\Users\jimjo\.nanobot/workspace`. Correct
+under a Linux-emulated deployment too, which is the whole reason this was worth
+a dependency.
+
+The detour is recorded too. `sysinfo` 0.37 has no `os_distribution` at all, and
+the previous TRAPS entry said so. `os_info` supersedes it; the entry now records
+both so nobody repeats the failed experiment.
+
+Also fixed without intending to: the platform line is omitted entirely when
+detection yields nothing, rather than printing `Platform: ` with nothing after
+it. A model can read that as an OS with an empty name and invent commands for it.
+
+The live check then turned up an unrelated trap worth more than the feature. A
+33-character `OPENROUTER_API_KEY` was sitting in the machine environment,
+outranking the 73-character one in `.env`. Since the real environment always
+wins -- which is correct, and what the shell convention demands -- the binary
+sent the stale key and got an opaque 401. The same key read from `.env` worked
+over raw HTTP, which sends you hunting through the provider adapter for a bug
+that does not exist. `dotenvy` counts the variables it skips but does not name
+them, so the debug line is not enough on its own. Recipe for identifying the
+culprit is now in `TRAPS.md`.
+
+No credential was printed while diagnosing this. Lengths and an equality flag,
+never values.
+
+fmt, clippy -D warnings, build clean; 529 tests pass.
 
 ## ??????? - Record Phase C progress in PLAN.md and add the PLAN.md rule
 

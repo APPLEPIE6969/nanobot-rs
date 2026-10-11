@@ -70,6 +70,10 @@ uuid = { version = "1.11", features = ["v4", "serde"] }
 
 # Testing
 tempfile = "3"
+# Runtime OS detection for the system prompt. Rust's stdlib has no
+# runtime OS query; upstream nanobot uses Python's `platform.system()`.
+# `sysinfo` 0.37 has no such API, so `os_info` supplies it.
+os_info = "3.10"
 # Runtime OS detection for the system prompt. `std::env::consts::OS` is a
 tokio-test = "0.4"
 
