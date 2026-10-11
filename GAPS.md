@@ -214,7 +214,64 @@ memory) are related but distinct, and this port has neither.
   and the Telegram channel. Upstream separates these. Worth splitting before
   the crate grows further.
 
-## Revised priority
+## Compaction: `/compact`, and the agent compacting itself
+
+Not started. This is the durability ceiling and the thing a long session hits
+first, so it is worth being precise about the two distinct capabilities.
+
+### 1. `/compact` — the user asks
+
+In upstream's command table, and blocked on the engine below. Intended to
+compact the current session *without resetting the conversation*, which is the
+difference from `/new`.
+
+### 2. Self-compaction — the agent asks
+
+The more interesting half, and the one implied by "compact by yourself".
+Upstream's `AgentRunner` owns request-pressure compaction: it **checks the
+exact model-facing request before each provider call** and invokes the memory
+consolidator when the request is too large. No user command, no waiting for a
+session to grow past a line count — the trigger is the request that would
+actually fail.
+
+This is the right trigger and the reason to build it that way. A char-count or
+message-count heuristic guesses; measuring the actual request is what tells you
+the context no longer fits. Upstream also **fails rather than sending an
+oversized request** if the rebuilt context still does not fit, which is the
+behaviour to copy: a clear failure beats a silent truncation.
+
+`/compact` stays useful alongside it — it forces compaction early, before
+pressure, which the automatic path would otherwise never do.
+
+### Design notes for whoever builds this
+
+Recorded from reading the surrounding code, because these are easy to get
+subtly wrong:
+
+- **The summary must be replayed.** `SessionStore::since_compaction` currently
+  returns entries *after* the last checkpoint and **excludes the checkpoint
+  itself**. A summary that is never replayed is worse than no compaction: the
+  prefix is gone *and* the replacement is missing. Replay must be
+  `[checkpoint summary] + [entries after it]`.
+- **The summary replaces the prefix; it does not append to it.** Everything at
+  or before the checkpoint was folded in, so replaying any of it duplicates
+  context the model was already given.
+- **Summarisation is itself a model call** and can fail. It needs a fallback to
+  a bounded raw checkpoint — upstream keeps both the previous checkpoint and
+  representative new content when the summary cannot be generated, rather than
+  discarding history.
+- **Upstream makes summaries cumulative** — each checkpoint is built from the
+  previous checkpoint plus everything new since, not from the raw history. A
+  summary of a summary drifts; carrying the previous checkpoint forward is what
+  keeps the important parts from evaporating.
+- **A summary that comes back empty still advances the checkpoint.** The
+  sentinel is not shown to the user. Worth copying: a failed compaction must
+  still make progress, or the context is stuck.
+- **Tool traffic counts.** Compaction must fold in tool calls and results, not
+  just user/assistant turns, or the model loses the evidence behind its
+  conclusions.
+
+---## Revised priority
 
 The gap analysis changed the order. The original plan treated compaction as the
 most impactful missing piece; that is still true for durability, but two things
@@ -224,8 +281,10 @@ outrank it for *observable* behaviour:
    response is affected, and it is the first thing a user would notice.
 2. **A minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
    `/history`). Without it a user who knows nanobot types `/new` and gets prose.
-3. **Compaction.** The durability ceiling, and the thing a long session hits
-   first once the above are in place.
+3. **Compaction** - both halves: the `/compact` command, and the agent
+   self-compacting when the request it is about to send does not fit. The
+   durability ceiling, and the thing a long session hits first. Note the
+   replay bug recorded below before writing any of it.
 4. **Message coalescing**, which is small and already understood.
 5. Skills, pairing, cron, triggers, security policy, the API server.
 

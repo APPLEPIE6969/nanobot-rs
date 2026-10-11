@@ -18,7 +18,10 @@ against upstream, and `TRAPS.md` has the reasons behind past decisions.
 **Next piece: the system prompt.** `AgentLoop` sends no system prompt at all, so
 the bot has no identity and answers generically -- the most visible gap. Then a
 minimal slash-command set (`/help`, `/status`, `/new`, `/stop`, `/history`),
-then compaction. `GAPS.md` has the revised priority and the full inventory.
+then compaction -- both the `/compact` command and the agent self-compacting
+when the request it is about to send does not fit. `GAPS.md` has the revised
+priority, the full inventory, and the design notes for compaction (including a
+replay bug in `SessionStore::since_compaction` that would drop the summary).
 
 **Message coalescing:** a burst of messages currently gets one reply each -- 18
 messages produced 18 replies in about a second. A run of messages for one session

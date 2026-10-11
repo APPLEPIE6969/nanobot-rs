@@ -40,7 +40,10 @@ Phase C so far:
   miss rejects the whole reply; replies containing a GFM table go out via
   `sendRichMessage` so Telegram renders them natively, with raw markdown passed
   through unconverted.
-- **Not started** - compaction, hooks, injections, stream recovery,
+- **Not started** - compaction (both the `/compact` command and the agent self-compacting
+  on request pressure; `GAPS.md` records the design notes, including a replay bug
+  in `SessionStore::since_compaction` that would drop the summary), hooks,
+  injections, stream recovery,
   malformed-tool-call retry, MCP, pairing, and coalescing a burst of messages
   into one reply.
 - **Not verified** — Anthropic, OpenAI, Azure and Bedrock against their real APIs.
