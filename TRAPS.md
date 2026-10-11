@@ -289,3 +289,50 @@ A format string with a stray inline capture produced
 the one preventing exactly that leak. Write the format string, then read it
 back -- an unused-looking `{}` is easy to miss and here it undid the whole
 function.
+
+### A pinned provider outlives the model it was set for
+
+`agents.defaults.provider` wins at routing stage 1 and overrides the model
+entirely. Changing `agents.defaults.model` from an NVIDIA model to an
+OpenRouter one left the pin pointing at NVIDIA, so every request went to the
+old provider while the config claimed the new one -- and NVIDIA answered 404
+for a model it had never heard of.
+
+The 404 looked like a wrong base URL or a malformed request body. It was
+neither. Log the *resolved* provider and base URL, not the configured model;
+those two being different is the entire diagnosis.
+
+### A response envelope is not the payload
+
+`parse_updates` was handed `{"ok":true,"result":[...]}` and called
+`as_array()` on the top level, which is an object. Every update arrived and was
+discarded before anyone saw them.
+
+The unit test passed because it fed the function a bare array instead of the
+real envelope -- a test exercising a shape production never uses. When a
+parser's input comes from an API, the fixture must be a captured response, not
+a convenient fragment of one.
+
+### A permanently-ready select branch starves its siblings
+
+An errored broadcast receiver made `outbox.recv()` return instantly, so
+`select!` kept choosing it and recreating the poll future each iteration. The
+poll never got far enough to await, and `getUpdates` fired ~100 times a
+second. Nothing was wrong with the network.
+
+A branch in `select!` that can return immediately must be able to stop
+returning immediately. Handle the error and re-arm, or move the work out of
+the loop.
+
+### A NullSink makes streaming look like a transport bug
+
+The gateway discarded every delta via `NullSink`, so streaming did nothing
+even with a streaming provider -- which reads as "Telegram doesn't stream"
+rather than "nothing was published". Check what reaches the sink before
+blaming the channel.
+
+### Do not put real account ids in fixtures
+
+A Telegram user id taken from a live capture ended up hardcoded in a test.
+Committing it puts a real person's identifier in the repository permanently.
+Use a synthetic constant, and note in the fixture why it is synthetic.

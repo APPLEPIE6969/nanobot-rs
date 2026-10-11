@@ -12,19 +12,17 @@ past decisions.
 | A - types, config, bus | done |
 | B - providers | done (code) |
 | C - tools + agent loop | **done** |
-| D - gateway + channels | runtime done; channels not started |
+| D - gateway + channels | Telegram works end to end; pairing absent |
 | E+ - API, service, MCP, cron, UI | not started |
 
-**Next piece: a channel adapter.** The gateway runtime and the
-`nanobot gateway` command are done and verified headless at **12.6 MB**, inside
-the <40 MB idle budget. It accepts inbound from a bus, routes through
-`AgentLoop`, publishes outbound, runs one turn per session concurrently across
-sessions, drains in-flight turns on Ctrl-C, and persists tool traffic. What it
-has no channel to attach, which is the remaining half of Phase D: implement
-Telegram (or another channel) against the gateway's sink.
+**Next piece: coalescing a burst of messages.** A user sending several messages
+in a row currently gets one reply per message — 18 messages produced 18 replies
+in about a second. A run of messages for one session should produce a single
+answer. This is the highest-value remaining item because it is user-visible
+noise, not a missing capability.
 
-Phase D gate still open: pairing end to end, streaming renders, and a disabled
-channel never starts. Telegram needs a credential that is not configured here.
+Phase D gate still open: pairing end to end, and `/start` handling — Telegram
+clients send it automatically and the model currently sees a bare `/start`.
 
 Compaction is still absent. The loop degrades to a bounded 40-entry replay
 window rather than breaking, so it does not block the gateway, but a long
@@ -40,7 +38,7 @@ Commands actually run, and what they said.
 cargo fmt --all --check                                    0
 cargo clippy --workspace --all-targets -- -D warnings      0
 cargo build --workspace                                    0
-cargo test --workspace                                     464 passed
+cargo test --workspace                                     483 passed
 ```
 
 Live against NVIDIA NIM (`.env` credential):
@@ -52,8 +50,22 @@ two reads batched in one turn                              4711,2024
 session recalled across two processes                      LOOP-OK
 ```
 
-`nanobot gateway` starts headless with no TTY, holds **12.6 MB** (budget: under
+`nanobot gateway` starts headless with no TTY, holds **12.7 MB** (budget: under
 40 MB idle), and stops on Ctrl-C after draining in-flight turns.
+
+Live against Telegram (bot `@nanobot_rust_bot`, allow-listed to one account):
+
+```
+getMe                                                       ok
+18 queued messages                                          all received
+telegram -> bus -> loop -> provider -> telegram            reply delivered
+```
+
+Live against OpenRouter, model `apodex/apodex-1.1-mini:free` (free tier):
+
+```
+agent -m "Reply with exactly: OR-OK"                       OR-OK
+```
 
 SigV4 against `botocore.auth.SigV4Auth`: **42/42** cases match.
 AWS event-stream frames from botocore: **11/11** decode.
@@ -68,10 +80,11 @@ Stated plainly so it is not mistaken for done:
 - **RSS.** `agent -m` exits before the sampler can read `WorkingSet64`. Binary is
   3.9 MB, but binary size is not RSS and no RSS figure should be quoted.
 - **Compaction**, in any form. Not implemented.
-- **Any channel.** The gateway runtime is tested against synthetic inbound
-  messages; nothing yet produces a real one. Phase D is half done for that
-  reason.
-- **Gateway RSS under load.** 12.6 MB is an idle reading with no traffic.
+- **Streaming rendering.** Deltas now reach Telegram as in-place edits, but
+  nobody has confirmed a partial actually renders on screen. Whether the 700ms
+  throttle trips Telegram's per-chat edit rate limit on a long answer is also
+  unmeasured — watch for `could not update a streaming reply` in the log.
+- **Gateway RSS under load.** 12.7 MB is an idle reading with no traffic.
 - **Session survives restart.** Verified live: `agent -m` persists a transcript and a
   later, separate process recalls from it. The replay window is bounded at 40
   entries; nothing compacts yet, so a long session truncates rather than

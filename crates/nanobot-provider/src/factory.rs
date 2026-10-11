@@ -89,6 +89,17 @@ pub fn build(name: &str, config: &Config, timeout: f64) -> Result<SharedProvider
         .clone()
         .or_else(|| spec.default_api_base.map(str::to_string));
 
+    // The resolved endpoint is the single most useful thing to know when a
+    // provider answers 404: the URL is often assembled from a config key, a
+    // registry default, or neither, and guessing from the symptom wastes more
+    // time than logging it. Never logs the key.
+    tracing::debug!(
+        provider = spec.name,
+        base_url = base_url.as_deref().unwrap_or("<default>"),
+        api_type = %wire.api_type,
+        "resolved provider"
+    );
+
     // An explicit `apiType` wins over the default for this provider. This is how
     // OpenAI's own newer models are reached: the registry name stays `openai`,
     // but the request vocabulary is the Responses API rather than

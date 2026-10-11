@@ -199,3 +199,40 @@ startup message rather than a channel that quietly receives nothing.
 
 Not verified live. The token in `.env` is empty and the one supplied in
 conversation has been treated as exposed and not used.
+
+---
+
+## STREAMING - Route a Telegram reply through the provider stream
+
+The gateway passed a `NullSink` to the agent, so every delta was discarded
+regardless of whether the provider streamed. Streaming did nothing at the
+transport even with a streaming backend.
+
+`StreamPublisher` accumulates deltas and republishes the *whole reply so far*
+as a partial outbound message, throttled to 700ms. Whole-reply partials rather
+than deltas: every streaming channel edits in place, so it needs current full
+text. Sending the delta pushes accumulation onto every channel, and one that
+forgets shows only the last fragment.
+
+Telegram edits rather than posts. The first partial creates the message and
+remembers its id; later partials call `editMessageText`. A final reply drops
+the handle so the next turn cannot reuse it. `message is not modified` counts
+as success -- Telegram returns 400 for an identical edit.
+
+Reasoning deltas are collected but not streamed: that is the model's private
+scratch work, and showing it would stream thinking into the chat as though it
+were the answer.
+
+Not verified against the live API. Awaiting confirmation that partials render,
+and whether 700ms trips Telegram's per-chat edit rate limit on a long answer.
+
+Also fixed: `:free` model ids now route to OpenRouter. A `vendor/model:free`
+id names the upstream lab, not the gateway, so no keyword rule matched and the
+fallthrough returned whichever provider was configured first. That sent a free
+model to NVIDIA, which answered 404 for a model it had never heard of.
+
+The 404 seen in practice was *not* that rule: the config pinned
+`agents.defaults.provider: "nvidia"`, which wins at stage 1 and overrides the
+model. Changing the model without clearing the pin leaves the request going to
+the old provider. Worth remembering: an explicit provider pin outlives the
+model it was set for.

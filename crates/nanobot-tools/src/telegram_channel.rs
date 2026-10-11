@@ -7,9 +7,15 @@
 use crate::telegram::{self, TelegramError, Update};
 use nanobot_bus::{InboundSink, MessageBus};
 use nanobot_types::OutboundMessage;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Upper bound on concurrent in-flight replies.
+///
+/// More than this and the edits are competing for the same chat's rate limit
+/// anyway, so keeping the handles serves no one.
+const MAX_LIVE_STREAMS: usize = 32;
 
 /// Telegram rejects messages longer than this.
 const MESSAGE_LIMIT: usize = 4096;
@@ -57,7 +63,7 @@ impl TelegramConfig {
             .filter(|u| !u.trim().is_empty())
             .or_else(|| from_json("baseUrl"))
             .unwrap_or_else(|| "https://api.telegram.org".into());
-        let allowed_users = section
+        let mut allowed_users: Vec<String> = section
             .and_then(|s| s.get("allowedUsers"))
             .and_then(Value::as_array)
             .map(|items| {
@@ -68,6 +74,25 @@ impl TelegramConfig {
                     .collect()
             })
             .unwrap_or_default();
+
+        // Env alongside config, so the owner can pin themselves without putting
+        // an identifier in a config file that gets copied around.
+        if let Ok(id) = std::env::var("TELEGRAM_ACCOUNT_ID") {
+            let id = id.trim();
+            if !id.is_empty() && !allowed_users.iter().any(|existing| existing == id) {
+                allowed_users.push(id.to_string());
+            }
+        }
+        if allowed_users.is_empty() {
+            tracing::warn!(
+                "telegram has no allowed-user list; the bot will answer anyone who finds it"
+            );
+        } else {
+            tracing::info!(
+                count = allowed_users.len(),
+                "telegram allow-list configured"
+            );
+        }
         Ok(Self {
             token,
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -81,6 +106,10 @@ impl TelegramConfig {
     }
 
     /// Whether this sender may talk to the bot.
+    ///
+    /// An empty allow-list means everyone. That is only safe while pairing is
+    /// unimplemented, so `from_config` warns about it rather than leaving the
+    /// exposure implicit.
     pub fn permits(&self, sender_id: &str) -> bool {
         self.allowed_users.is_empty() || self.allowed_users.iter().any(|u| u == sender_id)
     }
@@ -130,6 +159,8 @@ impl TelegramChannel {
         // what it answered.
         let mut last_seen: std::collections::HashMap<String, i64> =
             std::collections::HashMap::new();
+        // Where each in-flight reply lives, so partials edit rather than post.
+        let mut live = LiveStreams::default();
 
         loop {
             if *shutdown.borrow_and_update() {
@@ -138,13 +169,35 @@ impl TelegramChannel {
             tokio::select! {
                 _ = shutdown.changed() => return,
                 delivery = outbox.recv() => {
-                    if let Ok(message) = delivery {
-                        self.send(&message).await;
+                    // Bound the map. A stream whose turn never completes would
+                    // otherwise leave its handle here forever, and this process is
+                    // meant to run for days.
+                    live.retain(MAX_LIVE_STREAMS);
+                    // A closed or lagging outbox returns immediately. Left
+                    // unhandled this becomes a tight loop that recreates the
+                    // poll future every iteration, so no getUpdates request ever
+                    // completes and updates queue up unconsumed.
+                    match delivery {
+                        Ok(message) => self.send(&message, &mut live).await,
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "telegram outbound stream interrupted"
+                            );
+                            // Stop selecting on a stream that is permanently
+                            // ready and can never produce a message.
+                            outbox = bus.subscribe_outbound();
+                        }
                     }
                 }
                 result = self.poll(offset) => {
                     match result {
                         Ok((updates, next)) => {
+                            tracing::debug!(
+                                updates = updates.len(),
+                                ?next,
+                                "telegram poll returned"
+                            );
                             if let Some(next) = next {
                                 offset = Some(next);
                             }
@@ -168,6 +221,10 @@ impl TelegramChannel {
     async fn poll(&self, offset: Option<i64>) -> Result<(Vec<Update>, Option<i64>), TelegramError> {
         let body = telegram::poll_request_body(offset);
         let value = self.call("getUpdates", body).await?;
+        tracing::debug!(
+            raw = %value.to_string().chars().take(400).collect::<String>(),
+            "raw getUpdates response"
+        );
         Ok(telegram::parse_updates(&value))
     }
 
@@ -178,7 +235,14 @@ impl TelegramChannel {
         last_seen: &mut std::collections::HashMap<String, i64>,
     ) {
         if !self.config.permits(&update.sender_id.to_string()) {
-            tracing::info!(sender = update.sender_id, "telegram sender not permitted");
+            // `warn`, not `info`. At the default log level an info line is
+            // invisible, which makes a dropped message indistinguishable from a
+            // bot that never received one -- exactly the failure this branch
+            // exists to diagnose.
+            tracing::warn!(
+                sender = update.sender_id,
+                "telegram sender is not in the allow-list; message dropped"
+            );
             return;
         }
         let inbound = update.to_inbound();
@@ -188,8 +252,12 @@ impl TelegramChannel {
         }
     }
 
-    /// Sends one outbound message, splitting it when Telegram would reject it.
-    async fn send(&self, message: &OutboundMessage) {
+    /// Sends one outbound message, streaming partials in place.
+    ///
+    /// A partial is an *edit* of the message created for that stream, never a
+    /// new message. Posting per delta turns one answer into a dozen; the stream
+    /// id is what ties the edits to the original.
+    async fn send(&self, message: &OutboundMessage, live: &mut LiveStreams) {
         // An empty reply is silence on the user's screen; better to say nothing
         // than to post a blank bubble.
         if message.content.trim().is_empty() {
@@ -199,16 +267,64 @@ impl TelegramChannel {
         for chunk in telegram::split_for_telegram(&message.content, MESSAGE_LIMIT) {
             let mut part = message.clone();
             part.content = chunk;
-            let body = telegram::send_request_body(&part, None);
-            match self.call("sendMessage", body).await {
-                Ok(_) => {}
-                Err(err) => tracing::warn!(
+
+            if message.partial {
+                let outcome = match live.message_id(&message.stream_id, &message.chat_id) {
+                    Some(id) => self.edit(id, &part).await,
+                    None => match self.send_new(&part).await {
+                        Ok(id) => {
+                            live.remember(message.stream_id.clone(), message.chat_id.clone(), id);
+                            Ok(())
+                        }
+                        Err(err) => Err(err),
+                    },
+                };
+                if let Err(err) = outcome {
+                    tracing::warn!(
+                        error = %err,
+                        chat = %message.chat_id,
+                        "telegram could not update a streaming reply"
+                    );
+                }
+                continue;
+            }
+
+            // Completed: drop the edit handle so the next turn cannot reuse it.
+            live.forget(&message.stream_id);
+            if let Err(err) = self.send_new(&part).await {
+                tracing::warn!(
                     error = %err,
                     url = %telegram::redact(&self.config.url("sendMessage")),
                     chat = %message.chat_id,
                     "telegram send failed"
-                ),
+                );
             }
+        }
+    }
+
+    /// Posts a new message and returns its id.
+    async fn send_new(&self, message: &OutboundMessage) -> Result<i64, TelegramError> {
+        let body = telegram::send_request_body(message, None);
+        let value = self.call("sendMessage", body).await?;
+        Ok(value
+            .get("result")
+            .and_then(|r| r.get("message_id"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0))
+    }
+
+    /// Edits an existing message in place.
+    async fn edit(&self, message_id: i64, message: &OutboundMessage) -> Result<(), TelegramError> {
+        let mut body = telegram::send_request_body(message, None);
+        body["message_id"] = json!(message_id);
+        // Telegram answers an identical edit with 400 "message is not modified".
+        // The content genuinely is unchanged, so that is not worth surfacing.
+        match self.call("editMessageText", body).await {
+            Ok(_) => Ok(()),
+            Err(TelegramError::Api { description, .. }) if description.contains("not modified") => {
+                Ok(())
+            }
+            Err(other) => Err(other),
         }
     }
 
@@ -245,6 +361,50 @@ impl TelegramChannel {
     }
 }
 
+/// Where each in-flight reply lives, so partials edit rather than post.
+#[derive(Default)]
+struct LiveStreams {
+    /// stream id -> (chat id, telegram message id)
+    open: std::collections::HashMap<String, (String, i64)>,
+}
+
+impl LiveStreams {
+    fn message_id(&self, stream_id: &Option<String>, chat_id: &str) -> Option<i64> {
+        let id = stream_id.as_ref()?;
+        // Keyed by chat as well, so a stale handle cannot redirect an edit into
+        // a different conversation if a stream id were ever reused.
+        match self.open.get(id) {
+            Some((chat, message_id)) if chat == chat_id => Some(*message_id),
+            _ => None,
+        }
+    }
+
+    fn remember(&mut self, stream_id: Option<String>, chat_id: String, message_id: i64) {
+        if let Some(stream_id) = stream_id {
+            self.open.insert(stream_id, (chat_id, message_id));
+        }
+    }
+
+    fn forget(&mut self, stream_id: &Option<String>) {
+        if let Some(stream_id) = stream_id {
+            self.open.remove(stream_id);
+        }
+    }
+
+    /// Bounds the map.
+    ///
+    /// This lives in a process meant to run for days. A stream that never sends
+    /// its final message would otherwise leave an entry behind forever.
+    fn retain(&mut self, max: usize) {
+        if self.open.len() <= max {
+            return;
+        }
+        let excess = self.open.len() - max;
+        for key in self.open.keys().take(excess).cloned().collect::<Vec<_>>() {
+            self.open.remove(&key);
+        }
+    }
+}
 /// Whether the channel is enabled and configured.
 ///
 /// A disabled channel never starts, which is the Phase D requirement: the

@@ -2,7 +2,7 @@
 
 A headless-first, self-hosted personal AI agent runtime in Rust, behaviorally equivalent to [HKUDS/nanobot](https://github.com/HKUDS/nanobot) v0.3.5, running as a long-running background process that reaches Telegram and 9 other chat platforms.
 
-- **Status:** Phases A-C done. Phase D gateway runtime done; channels next (see §0).
+- **Status:** Phases A-C done. Phase D: Telegram working end to end; pairing and message coalescing outstanding (see §0).
 - **Spec source:** HKUDS/nanobot v0.3.5 (MIT, Python ≥3.11) — behavioral contract
 - **Channel source:** [open-vibe/nanobot-rs](https://github.com/open-vibe/nanobot-rs) (MIT) — 9 working channel implementations + NSSM service
 - **License:** MIT, with `NOTICE.md` crediting both upstream projects
@@ -31,10 +31,13 @@ Phase C so far:
   return `4711,2024`.
 - **Done** — `AgentLoop`, and the CLI now runs through it rather than duplicating
   the orchestration. Verified live across two processes.
-- **Done** — the gateway composition root and the `nanobot gateway` command. Headless,
-  12.6 MB idle, drains in-flight turns on shutdown.
+- **Done** — the gateway composition root, the `nanobot gateway` command, and the
+  Telegram channel. Verified live end to end: a Telegram message reaches the
+  agent and the reply comes back. Headless at 12.7 MB idle, streams partials as
+  in-place edits.
 - **Not started** — compaction, hooks, injections, stream recovery,
-  malformed-tool-call retry, MCP, and any channel adapter.
+  malformed-tool-call retry, MCP, pairing, and coalescing a burst of messages
+  into one reply.
 - **Not verified** — Anthropic, OpenAI, Azure and Bedrock against their real APIs.
   Bedrock streaming is checked against botocore goldens only; no AWS credential is
   configured. RSS is unmeasured for `agent -m`, which exits before the sampler can

@@ -480,3 +480,76 @@ fn paths_from_builds_instance_layout() {
     assert!(paths.workspace.ends_with("ws"));
     assert!(paths.cron().ends_with("jobs.json"));
 }
+
+/// A `:free` model must route to OpenRouter even when another provider is
+/// configured first.
+///
+/// The suffix is OpenRouter's own convention. With nvidia configured ahead of
+/// it, the old fallthrough returned the first provider holding a key, so
+/// `vendor/model:free` was sent to NVIDIA -- which answered 404 for a model it
+/// had never heard of. The vendor segment names the upstream lab, not the
+/// gateway, so no keyword rule can match it.
+#[test]
+fn a_free_model_routes_to_openrouter_even_when_another_provider_is_configured() {
+    let config = cfg(json!({
+        "agents": {"defaults": {"model": "apodex/apodex-1.1-mini:free"}},
+        "providers": {
+            "nvidia": {"apiKey": "nv-test", "apiBase": "https://integrate.api.nvidia.com/v1"},
+            "openrouter": {"apiKey": "sk-or-test", "apiBase": "https://openrouter.ai/api/v1"}
+        }
+    }));
+    assert_eq!(
+        resolved(&config, "apodex/apodex-1.1-mini:free").as_deref(),
+        Some("openrouter"),
+        "a :free model must not fall through to an unrelated provider"
+    );
+}
+
+/// The rule must not capture ordinary models.
+#[test]
+fn a_model_without_the_free_suffix_is_unaffected() {
+    let config = cfg(json!({
+        "providers": {
+            "nvidia": {"apiKey": "nv-test", "apiBase": "https://integrate.api.nvidia.com/v1"},
+            "openrouter": {"apiKey": "sk-or-test"}
+        }
+    }));
+    assert_eq!(
+        resolved(&config, "nvidia/nemotron-3-nano").as_deref(),
+        Some("nvidia")
+    );
+}
+
+/// Without OpenRouter configured, a `:free` model must not be routed to a
+/// provider that lacks a credential. Falling through produces an actionable
+/// error; a fabricated route produces a 404.
+#[test]
+fn a_free_model_without_openrouter_configured_does_not_invent_it() {
+    let config = cfg(json!({
+        "providers": {"nvidia": {"apiKey": "nv-test"}}
+    }));
+    let name = resolved(&config, "someone/model:free").unwrap_or_default();
+    assert_ne!(name, "openrouter", "must not report a provider with no key");
+}
+
+/// The production entry point passes `None` and reads the model from the
+/// resolved preset. A rule that only works when the model is passed
+/// explicitly is not a rule the product uses.
+#[test]
+fn the_default_path_resolves_the_preset_model() {
+    let config = cfg(json!({
+        "agents": {"defaults": {"model": "apodex/apodex-1.1-mini:free"}},
+        "providers": {
+            "nvidia": {"apiKey": "nv-test", "apiBase": "https://integrate.api.nvidia.com/v1"},
+            "openrouter": {"apiKey": "sk-or-test", "apiBase": "https://openrouter.ai/api/v1"}
+        }
+    }));
+    let name = config
+        .match_provider(None)
+        .map(|r| r.name)
+        .unwrap_or_else(|| "<none>".into());
+    assert_eq!(
+        name, "openrouter",
+        "match_provider(None) must see the model"
+    );
+}

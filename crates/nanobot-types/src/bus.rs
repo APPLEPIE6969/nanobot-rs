@@ -88,6 +88,15 @@ pub struct OutboundMessage {
     /// interleave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,
+    /// True while a reply is still being generated.
+    ///
+    /// Partial messages are progress, not content: a channel must edit the
+    /// existing message rather than post a new one per delta, or a single
+    /// answer turns into a dozen. Always false on a completed reply, so a
+    /// consumer that ignores this field behaves correctly for non-streaming
+    /// transports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 impl OutboundMessage {
@@ -103,7 +112,14 @@ impl OutboundMessage {
             content: content.into(),
             metadata: Meta::new(),
             stream_id: None,
+            partial: false,
         }
+    }
+
+    /// Returns a copy marked as still in progress.
+    pub fn as_partial(mut self) -> Self {
+        self.partial = true;
+        self
     }
 
     /// Returns a copy marked for plain-text rendering.

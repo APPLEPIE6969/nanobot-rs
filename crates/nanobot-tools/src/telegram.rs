@@ -99,7 +99,11 @@ impl Update {
 /// The offset must advance past every update seen, including ones skipped as
 /// non-text, or the server returns the same batch forever.
 pub fn parse_updates(payload: &Value) -> (Vec<Update>, Option<i64>) {
-    let Some(items) = payload.as_array() else {
+    // The Bot API wraps results in `{ok, result}`, and this is handed the whole
+    // response. Reading `as_array` off the top level always yields nothing,
+    // because the top level is an object -- the updates arrive, and are then
+    // discarded before anyone sees them.
+    let Some(items) = payload.get("result").and_then(Value::as_array) else {
         return (Vec::new(), None);
     };
     let mut parsed = Vec::new();
@@ -308,14 +312,62 @@ mod tests {
     #[test]
     fn offset_advances_past_skipped_updates() {
         // Skipped-but-unacknowledged updates would be returned again forever.
-        let payload = json!([
-            {"update_id": 1, "message": {"message_id": 1, "chat": {"id": 1}, "text": "a"}},
-            {"update_id": 2},
-            {"update_id": 3, "message": {"message_id": 3, "chat": {"id": 1}, "text": "b"}},
-        ]);
+        // The payload is the full `{ok, result}` envelope, not the bare array:
+        // an earlier version of this test passed the array and so passed
+        // against a parser that silently discarded every real response.
+        let payload = json!({
+            "ok": true,
+            "result": [
+                {"update_id": 1, "message": {"message_id": 1, "chat": {"id": 1}, "text": "a"}},
+                {"update_id": 2},
+                {"update_id": 3, "message": {"message_id": 3, "chat": {"id": 1}, "text": "b"}}
+            ]
+        });
         let (parsed, offset) = parse_updates(&payload);
         assert_eq!(parsed.len(), 2);
         assert_eq!(offset, Some(4));
+    }
+
+    #[test]
+    fn a_real_response_envelope_yields_its_updates() {
+        // Captured shape from the live API. This is the input that matters;
+        // the array-only case above is the one that hid the bug.
+        //
+        // Synthetic ids, deliberately. A real account id in a fixture is
+        // personal data committed to a repository, and it outlives the bug that
+        // motivated the test.
+        const TEST_USER_ID: i64 = 100_000_001;
+        let payload = json!({
+            "ok": true,
+            "result": [{
+                "update_id": 48011178,
+                "message": {
+                    "message_id": 1,
+                    "from": {"id": TEST_USER_ID, "is_bot": false, "first_name": "Someone"},
+                    "chat": {"id": TEST_USER_ID, "type": "private"},
+                    "date": 1791723129,
+                    "text": "/start",
+                    "entities": [{"offset": 0, "length": 6, "type": "bot_command"}]
+                }
+            }]
+        });
+        let (parsed, offset) = parse_updates(&payload);
+        assert_eq!(
+            parsed.len(),
+            1,
+            "a wrapped response must not parse as empty"
+        );
+        assert_eq!(parsed[0].text, "/start");
+        assert_eq!(parsed[0].sender_id, TEST_USER_ID);
+        assert_eq!(offset, Some(48011179));
+    }
+
+    #[test]
+    fn a_bare_array_is_not_a_response() {
+        // Defensive: given the wrong shape, return nothing rather than guessing.
+        let (parsed, offset) = parse_updates(&json!([{"update_id": 1}]));
+        assert!(parsed.is_empty());
+        assert_eq!(offset, None);
     }
 
     #[test]

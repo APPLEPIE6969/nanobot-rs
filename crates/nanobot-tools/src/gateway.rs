@@ -20,10 +20,12 @@
 //! disk. The only retained state is the set of in-flight session keys.
 
 use crate::agent_loop::{AgentLoop, LoopError, TurnOutcome};
+use crate::streaming::StreamPublisher;
 use nanobot_bus::{InboundReceiver, InboundSink, MessageBus};
 use nanobot_types::{InboundMessage, LlmUsage};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 
 /// Why the gateway stopped.
@@ -214,7 +216,7 @@ fn start_turn(
     let bus = bus.clone();
     let key = key.to_string();
     tasks.spawn(async move {
-        if let Some(turn) = run_turn(&agent, &message, unified).await {
+        if let Some(turn) = run_turn(&agent, &bus, &message, unified).await {
             if bus.publish_outbound(turn.outbound).is_err() {
                 tracing::debug!(
                     session = %key,
@@ -225,6 +227,9 @@ fn start_turn(
         key
     });
 }
+
+/// Mints stream ids. Monotonic, so two turns in one chat never share one.
+static STREAM_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// How often finished turns are reaped.
 ///
@@ -239,12 +244,36 @@ const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 /// whether the agent is busy or broken.
 async fn run_turn(
     agent: &AgentLoop,
+    bus: &Arc<MessageBus>,
     message: &InboundMessage,
     unified: bool,
 ) -> Option<TurnOutcome> {
-    let mut sink = nanobot_provider::NullSink;
-    match agent.handle(message, &mut sink, unified).await {
-        Ok(turn) => Some(turn),
+    // A sink that republishes the reply as it is written, so a channel can edit
+    // the message in place. A `NullSink` here would discard every delta, which
+    // is why streaming did nothing even when the provider was streaming.
+    //
+    // The id is minted here rather than by the loop so the partials and the
+    // final message agree on it. If they differed, a channel would create a
+    // message for the partials and a second one for the reply.
+    let stream_id = format!(
+        "{}:{}",
+        agent.session_key_for(message, unified),
+        STREAM_SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut sink = StreamPublisher::new(
+        bus.clone(),
+        &message.channel,
+        &message.chat_id,
+        stream_id.clone(),
+        message.metadata.clone(),
+    );
+    let outcome = agent.handle(message, &mut sink, unified).await;
+    sink.finish();
+    match outcome {
+        Ok(mut turn) => {
+            turn.outbound.stream_id = Some(stream_id);
+            Some(turn)
+        }
         Err(LoopError::NoExistingSession) => {
             tracing::info!(
                 channel = %message.channel,

@@ -1276,6 +1276,28 @@ impl Config {
             }
         }
 
+        // Stage 6a: the `:free` suffix is OpenRouter's own naming convention.
+        //
+        // A `vendor/model:free` id carries no provider keyword -- the vendor is
+        // the upstream lab, not the gateway -- so nothing above matches and the
+        // fallthrough returns whichever provider happens to be configured first.
+        // That silently sent a free-model request to an unrelated provider,
+        // which answered 404 for a model it had never heard of. Explicit is the
+        // only honest reading of the suffix.
+        if model_lower.ends_with(":free") || model_lower.ends_with(":free)") {
+            if let Some((name, config)) = self.custom_provider("openrouter") {
+                return Some(ResolvedProvider { name, config });
+            }
+            for (spec, config) in &configured {
+                if spec.name == "openrouter" && config.is_usable() {
+                    return Some(ResolvedProvider {
+                        name: spec.name.to_string(),
+                        config: config.clone(),
+                    });
+                }
+            }
+        }
+
         // Stage 6: any remaining configured gateway with a key. OAuth is
         // excluded because it requires an explicit model choice.
         for (spec, config) in &configured {
