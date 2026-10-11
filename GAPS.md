@@ -101,7 +101,92 @@ restore-workspace`.
 - **Audio transcription** — 263 lines.
 - **Subagents** — `spawn.py`, `subagent_channel_display.py`.
 
-## Where we deliberately differ
+## Slash commands: 0 of 15
+
+**None are implemented.** A `/command` sent to the bot today is treated as
+ordinary user text and handed to the model, which will cheerfully answer it as a
+question. That is a visible failure: a user who knows nanobot types `/new` and
+gets prose back.
+
+Upstream registers these in `nanobot/command/builtin.py`:
+
+| Command | Purpose |
+|---|---|
+| `/help` | List available slash commands |
+| `/new` | Stop active task and start a fresh session |
+| `/stop` | Cancel active tasks and subagents for the session |
+| `/restart` | Restart the process |
+| `/status` | Status message for the session |
+| `/model` | Show or switch model presets |
+| `/compact` | Compact the current session without resetting it |
+| `/history` | Last N messages of the session (default 10, max 50) |
+| `/goal` | Mark this turn as an explicit sustained-goal request |
+| `/dream` | Manually trigger a Dream consolidation run |
+| `/skill` | List enabled skills (name and description) |
+| `/trigger` | Create a local trigger bound to the session |
+| `/pairing` | List, approve, deny or revoke pairing requests |
+| `/dream_prompt` | Show or set workspace Dream memory instructions |
+| `/evaluator_prompt` | Show or set the heartbeat evaluator prompt |
+| `/dream_log` | Show what the last Dream changed |
+| `/dream_restore` | Restore memory files from a previous Dream commit |
+| `/user_shell` | Run a trusted local `!command` through the exec policy |
+| `/__shell` | internal |
+
+Notes that matter for design:
+
+- `/compact` needs the compaction engine, which is itself missing. `/dream*`
+  needs the Dream/memory subsystem. `/skill` needs skills. `/pairing` needs
+  pairing. Each command is blocked on a subsystem, not on its own parsing.
+- `builtin_command_starts_agent_turn(text)` exists upstream to distinguish
+  commands that *should* start a model turn from ones that only reply locally.
+  That distinction is worth porting with the router.
+- `/stop` requires cancelling an in-flight turn. `Gateway` currently drops a
+  queued message for a busy session but cannot cancel one already running, so
+  this command has no mechanism behind it yet.
+
+Cheapest useful subset, roughly in dependency order: `/help`, `/status`,
+`/new`, `/stop`, `/history`. Five of these need little beyond what exists.
+
+## System prompt: none at all
+
+**We send no system prompt.** `AgentLoop` builds messages from the session
+transcript plus the user's text, and nothing more. There is no identity, no
+description of the workspace, no instruction about tool use.
+
+This is the single most visible difference in behaviour, and it explains why the
+bot answers "hi" with a generic greeting rather than acting like an agent. It
+also means the port cannot yet reproduce upstream's behaviour on any prompt
+where the system prompt matters — which is most of them.
+
+Upstream builds prompts in `nanobot/utils/prompt_templates.py` and
+`workspace_prompts.py`. Neither exists here. This is not a detail to bolt on at
+the end: it changes every response, and it is the thing a user would notice
+most.
+
+## Skills: not started
+
+Upstream's model is a `SKILL.md` file per skill — YAML frontmatter delimited by
+`---`, then markdown that "teaches the agent how to use" something.
+`nanobot/agent/skills.py` (322 lines) parses and validates it; the WebUI has a
+skills API (210 lines) and a marketplace (836 lines); a `skill-creator` skill
+ships scripts to scaffold and package new ones.
+
+Nothing equivalent exists here. `/skill` is blocked on this.
+
+Worth deciding early: skills are prompt content, so they depend on the system
+prompt work above. Building skills before prompts would mean building them
+twice.
+
+## Dream and memory: not started
+
+Upstream has `Dream` — scheduled consolidation into long-term memory files,
+with git-backed history (`/dream_log`, `/dream_restore`,
+`utils/gitstore.py`). `llm_usage/` (621 lines) tracks token spend separately.
+
+Compaction (in-window, bounded replay) and Dream (across-sessions, durable
+memory) are related but distinct, and this port has neither.
+
+---## Where we deliberately differ
 
 - **`AgentLoop` returns its reply** rather than publishing to the bus. Upstream
   publishes. Returning keeps the loop constructible without a transport, which
@@ -129,7 +214,25 @@ restore-workspace`.
   and the Telegram channel. Upstream separates these. Worth splitting before
   the crate grows further.
 
-## Reading order for the next session
+## Revised priority
+
+The gap analysis changed the order. The original plan treated compaction as the
+most impactful missing piece; that is still true for durability, but two things
+outrank it for *observable* behaviour:
+
+1. **System prompt.** Nothing is sent, so the agent has no identity. Every
+   response is affected, and it is the first thing a user would notice.
+2. **A minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
+   `/history`). Without it a user who knows nanobot types `/new` and gets prose.
+3. **Compaction.** The durability ceiling, and the thing a long session hits
+   first once the above are in place.
+4. **Message coalescing**, which is small and already understood.
+5. Skills, pairing, cron, triggers, security policy, the API server.
+
+Skills deliberately sit below the system prompt: they are prompt content, and
+building them first means building them twice.
+
+---## Reading order for the next session
 
 1. `STATUS.md` — current state and what is verified.
 2. This file — the remaining surface.

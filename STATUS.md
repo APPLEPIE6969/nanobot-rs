@@ -15,11 +15,14 @@ against upstream, and `TRAPS.md` has the reasons behind past decisions.
 | D - gateway + channels | Telegram works end to end; pairing absent |
 | E+ - API, service, MCP, cron, UI | not started |
 
-**Next piece: coalescing a burst of messages.** A user sending several messages
-in a row currently gets one reply per message — 18 messages produced 18 replies
-in about a second. A run of messages for one session should produce a single
-answer. This is the highest-value remaining item because it is user-visible
-noise, not a missing capability.
+**Next piece: the system prompt.** `AgentLoop` sends no system prompt at all, so
+the bot has no identity and answers generically -- the most visible gap. Then a
+minimal slash-command set (`/help`, `/status`, `/new`, `/stop`, `/history`),
+then compaction. `GAPS.md` has the revised priority and the full inventory.
+
+**Message coalescing:** a burst of messages currently gets one reply each -- 18
+messages produced 18 replies in about a second. A run of messages for one session
+should produce a single answer.
 
 Phase D gate still open: pairing end to end, and `/start` handling — Telegram
 clients send it automatically and the model currently sees a bare `/start`.
