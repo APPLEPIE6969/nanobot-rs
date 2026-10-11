@@ -336,3 +336,30 @@ blaming the channel.
 A Telegram user id taken from a live capture ended up hardcoded in a test.
 Committing it puts a real person's identifier in the repository permanently.
 Use a synthetic constant, and note in the fixture why it is synthetic.
+
+### Verify the binary is newer than the source before testing it
+
+A `cargo build --release` can be skipped without failing visibly when an earlier
+command in the chain exited nonzero. The result is a binary that predates the
+feature, so the live test reports a bug that was never shipped.
+
+Check `(Get-Item target/release/nanobot.exe).LastWriteTime` against the source
+mtime before concluding that a change "does not work". This cost two rounds of
+debugging a converter that was correct all along.
+
+### A parse_mode flag without a converter makes things worse
+
+Telegram rejects an entire message on the first unescaped MarkdownV2 reserved
+character. Setting `parse_mode` without converting means every model answer with
+a full stop in it is silently dropped. Conversion and the parse mode ship
+together or neither does.
+
+### Forget the edit handle after the final send, not before
+
+`live.forget()` before the completed reply removes the handle the stream needs,
+so the reply posts as a second message. The handle must outlive the final edit.
+
+### A converter that throws loses the reply
+
+Falling back to escaped plain text costs some formatting. Throwing costs the
+user the whole answer. Always degrade.

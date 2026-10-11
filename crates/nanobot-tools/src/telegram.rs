@@ -153,9 +153,32 @@ pub fn send_request_body(message: &OutboundMessage, reply_to: Option<i64>) -> Va
     if let Some(reply) = reply_to {
         body["reply_to_message_id"] = json!(reply);
     }
+    // Convert rather than just enabling a parse mode: a model writes
+    // CommonMark (`**bold**`, `# heading`), and MarkdownV2 has neither.
+    // Sent verbatim it renders as literal asterisks; with parse_mode set and
+    // no conversion, Telegram rejects the whole message on the first
+    // reserved character.
+    body["parse_mode"] = json!("MarkdownV2");
+    body["text"] = json!(crate::markdown::to_markdown_v2(&message.content));
     body
 }
 
+/// Builds a body without `parse_mode`, for the plain-text retry.
+///
+/// Losing formatting is a far better outcome than losing the reply: Telegram
+/// reports a MarkdownV2 parse error as a failed request, so a reply that fails
+/// to parse would simply never arrive.
+pub fn plain_request_body(message: &OutboundMessage) -> Value {
+    let mut body = json!({
+        "chat_id": message.chat_id,
+        "text": message.content,
+        "disable_web_page_preview": true,
+    });
+    if let Some(thread) = message.metadata.get("message_thread_id") {
+        body["message_thread_id"] = thread.clone();
+    }
+    body
+}
 /// Splits text into chunks Telegram will accept.
 ///
 /// Breaks on whitespace where possible so a word is not cut in half, which is

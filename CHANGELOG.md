@@ -236,3 +236,36 @@ The 404 seen in practice was *not* that rule: the config pinned
 model. Changing the model without clearing the pin leaves the request going to
 the old provider. Worth remembering: an explicit provider pin outlives the
 model it was set for.
+
+---
+
+## TELEGRAM-MD - Render model markdown in Telegram replies
+
+Model output rendered literally: `**bold**` and `# Heading` arrived as
+themselves, and a completed reply posted a second message instead of editing
+the one its partials had already opened.
+
+The duplicate was an ordering mistake -- `live.forget()` ran before the final
+send, so the reply had no handle and posted fresh. The final reply now edits
+the message the stream opened; only a stream that never published a partial
+posts.
+
+Markdown needed conversion, not a parse_mode flag. MarkdownV2 reserves eighteen
+characters and rejects the *whole message* on any unescaped one, so labelling
+without converting would have made it worse. Headings become bold, `**x**`
+becomes `*x*`, and code is left literal.
+
+Upstream nanobot converts to HTML instead, which reserves only three
+characters and is more forgiving to generate. MarkdownV2 is kept here because
+it is verified against the live API and HTML is not; if a message ever fails to
+parse, the channel retries as plain text rather than losing the reply.
+
+Both symptoms were reported as one bug and were in fact a stale binary: the
+release build had not picked up the changes. Verified live only after checking
+that the exe timestamp was newer than the source.
+
+Verified live: a formatted answer renders with bold headings, bold body text,
+inline code and working links, and arrives as a single message.
+
+Not verified: streaming partials have still not been seen mid-reply, and the
+700ms throttle is unmeasured against Telegram's per-chat edit limit.

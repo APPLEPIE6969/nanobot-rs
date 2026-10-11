@@ -289,9 +289,16 @@ impl TelegramChannel {
                 continue;
             }
 
-            // Completed: drop the edit handle so the next turn cannot reuse it.
+            // Completed. If this stream already opened a message, the reply is
+            // an *edit* of it -- posting a new one would leave the user with the
+            // partial and the final answer as two messages. Only a stream that
+            // never published a partial posts here.
+            let outcome = match live.message_id(&message.stream_id, &message.chat_id) {
+                Some(id) => self.edit(id, &part).await,
+                None => self.send_new(&part).await.map(|_| ()),
+            };
             live.forget(&message.stream_id);
-            if let Err(err) = self.send_new(&part).await {
+            if let Err(err) = outcome {
                 tracing::warn!(
                     error = %err,
                     url = %telegram::redact(&self.config.url("sendMessage")),
@@ -305,24 +312,53 @@ impl TelegramChannel {
     /// Posts a new message and returns its id.
     async fn send_new(&self, message: &OutboundMessage) -> Result<i64, TelegramError> {
         let body = telegram::send_request_body(message, None);
-        let value = self.call("sendMessage", body).await?;
-        Ok(value
-            .get("result")
-            .and_then(|r| r.get("message_id"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0))
+        match self.call("sendMessage", body).await {
+            Ok(value) => Ok(value
+                .get("result")
+                .and_then(|r| r.get("message_id"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)),
+            // A MarkdownV2 parse error means Telegram refused the whole
+            // message, so the user gets nothing at all. Retry as plain text:
+            // losing formatting is a far better outcome than losing the reply.
+            Err(err) if is_parse_error(&err) => {
+                tracing::warn!(
+                    error = %err,
+                    chat = %message.chat_id,
+                    "markdown failed to parse; retrying as plain text"
+                );
+                let plain = telegram::plain_request_body(message);
+                let value = self.call("sendMessage", plain).await?;
+                Ok(value
+                    .get("result")
+                    .and_then(|r| r.get("message_id"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Edits an existing message in place.
     async fn edit(&self, message_id: i64, message: &OutboundMessage) -> Result<(), TelegramError> {
         let mut body = telegram::send_request_body(message, None);
         body["message_id"] = json!(message_id);
-        // Telegram answers an identical edit with 400 "message is not modified".
-        // The content genuinely is unchanged, so that is not worth surfacing.
-        match self.call("editMessageText", body).await {
+        // Two failures are expected and must not surface. An identical edit is
+        // rejected with 400 "message is not modified" because nothing changed.
+        // A parse error retries as plain text rather than leaving the user
+        // watching a half-rendered reply.
+        match self.call("editMessageText", body.clone()).await {
             Ok(_) => Ok(()),
-            Err(TelegramError::Api { description, .. }) if description.contains("not modified") => {
-                Ok(())
+            Err(err) if is_not_modified(&err) => Ok(()),
+            Err(err) if is_parse_error(&err) => {
+                tracing::warn!(error = %err, chat = %message.chat_id, "streaming markdown failed to parse; retrying as plain text");
+                let mut plain = telegram::plain_request_body(message);
+                plain["message_id"] = json!(message_id);
+                match self.call("editMessageText", plain).await {
+                    Ok(_) => Ok(()),
+                    Err(err) if is_not_modified(&err) => Ok(()),
+                    Err(other) => Err(other),
+                }
             }
             Err(other) => Err(other),
         }
@@ -358,6 +394,24 @@ impl TelegramChannel {
             });
         }
         Ok(value)
+    }
+}
+
+/// Whether Telegram rejected the body because it could not parse the MarkdownV2.
+fn is_parse_error(err: &TelegramError) -> bool {
+    match err {
+        TelegramError::Api { description, .. } => {
+            description.contains("parse entities") || description.contains("can't parse")
+        }
+        _ => false,
+    }
+}
+
+/// Whether Telegram rejected an edit because nothing changed.
+fn is_not_modified(err: &TelegramError) -> bool {
+    match err {
+        TelegramError::Api { description, .. } => description.contains("not modified"),
+        _ => false,
     }
 }
 
@@ -411,4 +465,110 @@ impl LiveStreams {
 /// gateway must not open a connection to a channel the user turned off.
 pub fn should_start(config: &nanobot_config::Config) -> bool {
     config.channels.is_channel_enabled("telegram")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stream(id: &str) -> OutboundMessage {
+        let mut message = OutboundMessage::text("telegram", "4242", "Hello!");
+        message.stream_id = Some(id.to_string());
+        message
+    }
+
+    #[test]
+    fn a_completed_reply_edits_the_message_its_partials_already_opened() {
+        // The duplicate-message bug: the final reply was posted as a new
+        // message instead of editing the one the stream had already created, so
+        // the user saw both the partial and the answer.
+        let mut live = LiveStreams::default();
+        live.remember(Some("s1".into()), "4242".into(), 55);
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "Hello! How can I help you today?".into();
+
+        // `send` needs a live channel, so assert the decision it makes: an
+        // existing handle means edit, never send.
+        assert_eq!(
+            live.message_id(&final_msg.stream_id, &final_msg.chat_id),
+            Some(55)
+        );
+    }
+
+    #[test]
+    fn a_stream_with_no_partial_posts_afresh() {
+        // The other half: a turn that never streamed has no message to edit, so
+        // it must post rather than look for something to update.
+        let live = LiveStreams::default();
+        assert_eq!(live.message_id(&Some("s1".into()), "4242"), None);
+    }
+
+    #[test]
+    fn a_handle_from_another_chat_is_not_reused() {
+        // A stale handle must not redirect an edit into a different
+        // conversation.
+        let mut live = LiveStreams::default();
+        live.remember(Some("s1".into()), "4242".into(), 55);
+        assert_eq!(live.message_id(&Some("s1".into()), "9999"), None);
+    }
+
+    #[test]
+    fn forgetting_a_stream_prevents_reuse() {
+        let mut live = LiveStreams::default();
+        live.remember(Some("s1".into()), "4242".into(), 55);
+        live.forget(&Some("s1".into()));
+        assert_eq!(live.message_id(&Some("s1".into()), "4242"), None);
+    }
+
+    #[test]
+    fn the_stream_map_stays_bounded() {
+        // This process is meant to run for days; a stream that never completes
+        // would otherwise leave its handle behind forever.
+        let mut live = LiveStreams::default();
+        for i in 0..100 {
+            live.remember(Some(format!("s{i}")), "4242".into(), i);
+        }
+        live.retain(32);
+        assert_eq!(live.open.len(), 32);
+    }
+
+    #[test]
+    fn a_parse_error_is_distinguished_from_a_transport_failure() {
+        // A parse error is worth retrying as plain text. A transport error is
+        // not, and retrying it would duplicate a request that may have landed.
+        let parse = TelegramError::Api {
+            code: 400,
+            description: "Bad Request: can't parse entities".into(),
+        };
+        assert!(is_parse_error(&parse));
+        assert!(!is_not_modified(&parse));
+        assert!(!is_parse_error(&TelegramError::Transport("timeout".into())));
+    }
+
+    #[test]
+    fn an_unchanged_edit_is_not_an_error() {
+        let unchanged = TelegramError::Api {
+            code: 400,
+            description: "Bad Request: message is not modified".into(),
+        };
+        assert!(is_not_modified(&unchanged));
+        assert!(!is_parse_error(&unchanged));
+    }
+
+    #[test]
+    fn a_markdown_reply_is_converted_before_it_is_sent() {
+        let body = telegram::send_request_body(&stream("s1"), None);
+        assert_eq!(body["parse_mode"], "MarkdownV2");
+        // `Hello!` alone would be rejected for the bare `!`.
+        assert_eq!(body["text"], "Hello\\!");
+    }
+
+    #[test]
+    fn the_plain_retry_carries_no_parse_mode() {
+        let body = telegram::plain_request_body(&stream("s1"));
+        assert!(body.get("parse_mode").is_none());
+        assert_eq!(body["text"], "Hello!");
+    }
 }
