@@ -31,11 +31,16 @@ Phase C so far:
   return `4711,2024`.
 - **Done** — `AgentLoop`, and the CLI now runs through it rather than duplicating
   the orchestration. Verified live across two processes.
-- **Done** — the gateway composition root, the `nanobot gateway` command, and the
+- **Done** - the gateway composition root, the `nanobot gateway` command, and the
   Telegram channel. Verified live end to end: a Telegram message reaches the
   agent and the reply comes back. Headless at 12.7 MB idle, streams partials as
-  in-place edits.
-- **Not started** — compaction, hooks, injections, stream recovery,
+  in-place edits (confirmed rendering on screen, one message, no duplicates).
+- **Done** - Telegram reply rendering: HTML parse mode rather than MarkdownV2,
+  because HTML reserves three characters against MarkdownV2's eighteen and one
+  miss rejects the whole reply; replies containing a GFM table go out via
+  `sendRichMessage` so Telegram renders them natively, with raw markdown passed
+  through unconverted.
+- **Not started** - compaction, hooks, injections, stream recovery,
   malformed-tool-call retry, MCP, pairing, and coalescing a burst of messages
   into one reply.
 - **Not verified** — Anthropic, OpenAI, Azure and Bedrock against their real APIs.
