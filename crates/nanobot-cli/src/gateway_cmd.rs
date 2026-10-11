@@ -48,6 +48,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let (sink, inbound) = bus.clone().into_parts();
     let gateway = Gateway::from_parts(Arc::new(bus), inbound, sink.clone());
     let shutdown = gateway.shutdown_handle();
+    let shutdown_tx = shutdown.subscribe();
     // Held for the process lifetime: dropping the last sink closes the inbound
     // queue and the gateway exits as though shut down cleanly.
     let _inbound_sink = sink;
@@ -62,6 +63,38 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         "  sessions: {}",
         paths::sessions_dir(&config_path).display()
     );
+
+    // A channel starts only when it is both enabled and configured. Both checks
+    // matter: a disabled channel must not start at all, and an enabled one with
+    // no token must fail loudly rather than open a connection that never
+    // delivers.
+    if nanobot_tools::telegram_channel::should_start(&config) {
+        match nanobot_tools::TelegramConfig::from_config(&config)
+            .and_then(|cfg| nanobot_tools::TelegramChannel::new(cfg, gateway.sink()))
+        {
+            Ok(channel) => {
+                let bus = gateway.outbound();
+                let stop = shutdown_tx.clone();
+                let name = "telegram".to_string();
+                tokio::spawn(async move {
+                    // Verify before polling. A bad token otherwise shows up as a
+                    // channel that quietly never receives anything.
+                    match channel.verify().await {
+                        Ok(username) => eprintln!("  {name}: connected as @{username}"),
+                        Err(err) => {
+                            eprintln!("  {name}: not started ({err})");
+                            return;
+                        }
+                    }
+                    channel.run(bus, stop).await;
+                });
+                eprintln!("  telegram: enabled");
+            }
+            Err(err) => eprintln!("  telegram: enabled but {err}"),
+        }
+    } else {
+        eprintln!("  telegram: disabled");
+    }
     eprintln!("  Ctrl-C to stop");
 
     tokio::spawn(async move {

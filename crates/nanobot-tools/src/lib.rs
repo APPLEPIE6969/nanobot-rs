@@ -7,6 +7,8 @@ pub mod gateway;
 pub mod registry;
 pub mod runner;
 pub mod schema;
+pub mod telegram;
+pub mod telegram_channel;
 pub mod tool;
 pub mod write;
 
@@ -15,6 +17,7 @@ pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
+pub use telegram_channel::{TelegramChannel, TelegramConfig};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};
 pub use write::write_tools;
 

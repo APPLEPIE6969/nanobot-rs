@@ -952,6 +952,7 @@ dependencies = [
  "nanobot-config",
  "nanobot-provider",
  "nanobot-types",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

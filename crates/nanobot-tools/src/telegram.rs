@@ -1,0 +1,395 @@
+//! Telegram over long polling.
+//!
+//! Long polling rather than a webhook. A webhook needs a public HTTPS URL and
+//! a certificate, which a desktop or a home network does not have; long polling
+//! needs nothing but the token. The cost is one long-held HTTP request, which
+//! for a single-user agent is a good trade.
+//!
+//! # Why the token is never in a URL
+//!
+//! The Bot API puts the token in the path, so it will appear in any error
+//! message that echoes a URL. Errors here are logged through `tracing` with the
+//! token stripped, because a token in a log file is a token leaked to whoever
+//! can read logs.
+
+use nanobot_types::{InboundMessage, Meta, OutboundMessage};
+use serde_json::{Value, json};
+
+/// Telegram's own limit on `getUpdates`; the API rejects longer waits.
+const POLL_TIMEOUT_SECONDS: u64 = 50;
+
+/// A failure talking to Telegram.
+#[derive(Debug, thiserror::Error)]
+pub enum TelegramError {
+    #[error("telegram: {0}")]
+    Transport(String),
+    #[error("telegram returned {code}: {description}")]
+    Api { code: i64, description: String },
+}
+
+/// The subset of `getUpdates` this channel reads.
+///
+/// Only the fields routing needs. Carrying the whole update would pull in
+/// presence and join-date churn that nothing uses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    pub update_id: i64,
+    pub chat_id: i64,
+    pub message_id: i64,
+    pub text: String,
+    /// Telegram's forum topic id, when the chat is a forum.
+    pub thread_id: Option<i64>,
+    pub sender_id: i64,
+}
+
+impl Update {
+    /// Parses one update, or `None` when it carries nothing to answer.
+    ///
+    /// Returns `None` for edits, joins and reactions rather than treating them
+    /// as empty messages. Answering "I don't understand" to a status update
+    /// makes the bot look broken.
+    pub fn from_value(update: &Value) -> Option<Self> {
+        let message = update.get("message")?;
+        // Only genuine text messages. A message with a photo has no text we can
+        // act on yet, and pretending otherwise would prompt a clarification
+        // nobody needs.
+        let text = message.get("text")?.as_str()?.to_string();
+        let chat_id = message.get("chat")?.get("id")?.as_i64()?;
+        Some(Self {
+            update_id: update.get("update_id")?.as_i64().unwrap_or(0),
+            chat_id,
+            message_id: message.get("message_id")?.as_i64().unwrap_or(0),
+            text,
+            thread_id: message.get("message_thread_id").and_then(Value::as_i64),
+            sender_id: message
+                .get("from")
+                .and_then(|f| f.get("id"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0),
+        })
+    }
+
+    /// Converts to a bus message.
+    ///
+    /// A forum topic gets its own session key. Threads inside one chat are
+    /// separate conversations; merging them would leak one topic's history into
+    /// another's context.
+    pub fn to_inbound(&self) -> InboundMessage {
+        let mut metadata = Meta::new();
+        if let Some(thread) = self.thread_id {
+            metadata.insert("message_thread_id".into(), json!(thread));
+        }
+        InboundMessage {
+            channel: "telegram".into(),
+            sender_id: self.sender_id.to_string(),
+            chat_id: self.chat_id.to_string(),
+            content: self.text.clone(),
+            media: Vec::new(),
+            metadata,
+            session_key_override: self
+                .thread_id
+                .map(|thread| format!("telegram:{}:{}", self.chat_id, thread)),
+            require_existing_session: false,
+        }
+    }
+}
+
+/// Splits a Telegram update array into answerable updates and the next offset.
+///
+/// The offset must advance past every update seen, including ones skipped as
+/// non-text, or the server returns the same batch forever.
+pub fn parse_updates(payload: &Value) -> (Vec<Update>, Option<i64>) {
+    let Some(items) = payload.as_array() else {
+        return (Vec::new(), None);
+    };
+    let mut parsed = Vec::new();
+    let mut highest: Option<i64> = None;
+    for item in items {
+        if let Some(id) = item.get("update_id").and_then(Value::as_i64) {
+            highest = Some(match highest {
+                Some(current) => current.max(id),
+                None => id,
+            });
+        }
+        if let Some(update) = Update::from_value(item) {
+            parsed.push(update);
+        }
+    }
+    let offset = highest.map(|id| id + 1);
+    (parsed, offset)
+}
+
+/// Builds the `getUpdates` request body.
+pub fn poll_request_body(offset: Option<i64>) -> Value {
+    let mut body = json!({
+        "timeout": POLL_TIMEOUT_SECONDS,
+        // Only new messages: without this the bot replays its whole backlog on
+        // every restart and answers everything again.
+        "allowed_updates": ["message"],
+    });
+    if let Some(offset) = offset {
+        body["offset"] = json!(offset);
+    }
+    body
+}
+
+/// Renders an outbound message as a `sendMessage` body.
+pub fn send_request_body(message: &OutboundMessage, reply_to: Option<i64>) -> Value {
+    let mut body = json!({
+        "chat_id": message.chat_id,
+        "text": message.content,
+        // Long agent answers exceed Telegram's 4096-character message limit and
+        // the API returns an error rather than truncating. Splitting is the
+        // caller's decision on chunk boundaries, not the API's.
+        "disable_web_page_preview": true,
+    });
+    if let Some(thread) = message.metadata.get("message_thread_id") {
+        body["message_thread_id"] = thread.clone();
+    }
+    if let Some(reply) = reply_to {
+        body["reply_to_message_id"] = json!(reply);
+    }
+    body
+}
+
+/// Splits text into chunks Telegram will accept.
+///
+/// Breaks on whitespace where possible so a word is not cut in half, which is
+/// only cosmetic in Markdown but is visible in a code block.
+pub fn split_for_telegram(text: &str, limit: usize) -> Vec<String> {
+    if text.chars().count() <= limit {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for line in text.split_inclusive('\n') {
+        // A single line longer than the limit has to be cut somewhere.
+        if line.chars().count() > limit {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            for piece in split_hard(line, limit) {
+                chunks.push(piece);
+            }
+            continue;
+        }
+        if current.chars().count() + line.chars().count() > limit {
+            chunks.push(std::mem::take(&mut current));
+        }
+        current.push_str(line);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// Splits on whitespace, falling back to a hard cut.
+fn split_hard(line: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in line.split_inclusive(' ') {
+        if word.chars().count() > limit {
+            // A single word longer than the limit has no whitespace to break
+            // on. Cutting by character is the only option left: a base64 blob or
+            // a stack trace is exactly the case that overflows, and refusing to
+            // split it drops the whole reply.
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            out.extend(chunk_by_chars(word, limit));
+            continue;
+        }
+        if current.chars().count() + word.chars().count() > limit {
+            out.push(std::mem::take(&mut current));
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Cuts a string into fixed-size pieces, never splitting a character.
+fn chunk_by_chars(text: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if current.chars().count() == limit {
+            out.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Strips the token from a URL so it cannot reach a log.
+///
+/// The token is in the path of every Bot API URL, so any error that echoes the
+/// URL leaks it.
+pub fn redact(url: &str) -> String {
+    match url.split_once("/bot") {
+        Some((prefix, rest)) => match rest.find('/') {
+            // Keep the method path so the log stays diagnosable; drop only the
+            // token between `/bot` and the next `/`.
+            Some(index) => format!("{prefix}/bot<token>{}", &rest[index..]),
+            None => format!("{prefix}/bot<token>"),
+        },
+        None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(text: &str, thread: Option<i64>) -> Value {
+        let mut message = json!({
+            "message_id": 7,
+            "chat": {"id": 4242},
+            "from": {"id": 99},
+            "text": text,
+        });
+        if let Some(thread) = thread {
+            message["message_thread_id"] = json!(thread);
+        }
+        json!({"update_id": 100, "message": message})
+    }
+
+    #[test]
+    fn parses_a_text_message() {
+        let parsed = Update::from_value(&update("hello", None)).unwrap();
+        assert_eq!(parsed.chat_id, 4242);
+        assert_eq!(parsed.text, "hello");
+        assert_eq!(parsed.sender_id, 99);
+    }
+
+    #[test]
+    fn ignores_updates_with_nothing_to_answer() {
+        // A join or an edit must not become an empty question the agent tries
+        // to answer.
+        assert!(Update::from_value(&json!({"update_id": 1})).is_none());
+        assert!(Update::from_value(&json!({"update_id": 1, "message": {}})).is_none());
+        assert!(
+            Update::from_value(&json!({
+                "update_id": 1, "message": {"message_id": 2, "chat": {"id": 1}, "photo": []}
+            }))
+            .is_none(),
+            "a photo has no text to act on"
+        );
+    }
+
+    #[test]
+    fn a_forum_topic_gets_its_own_session() {
+        let inbound = Update::from_value(&update("hi", Some(11)))
+            .unwrap()
+            .to_inbound();
+        assert_eq!(inbound.channel, "telegram");
+        assert_eq!(inbound.chat_id, "4242");
+        assert_eq!(
+            inbound.session_key_override.as_deref(),
+            Some("telegram:4242:11"),
+            "threads are separate conversations"
+        );
+    }
+
+    #[test]
+    fn a_plain_chat_gets_no_override() {
+        let inbound = Update::from_value(&update("hi", None))
+            .unwrap()
+            .to_inbound();
+        assert!(inbound.session_key_override.is_none());
+    }
+
+    #[test]
+    fn offset_advances_past_skipped_updates() {
+        // Skipped-but-unacknowledged updates would be returned again forever.
+        let payload = json!([
+            {"update_id": 1, "message": {"message_id": 1, "chat": {"id": 1}, "text": "a"}},
+            {"update_id": 2},
+            {"update_id": 3, "message": {"message_id": 3, "chat": {"id": 1}, "text": "b"}},
+        ]);
+        let (parsed, offset) = parse_updates(&payload);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(offset, Some(4));
+    }
+
+    #[test]
+    fn first_poll_sends_no_offset() {
+        let body = poll_request_body(None);
+        assert!(body.get("offset").is_none());
+        assert_eq!(body["timeout"], POLL_TIMEOUT_SECONDS);
+        assert_eq!(body["allowed_updates"], json!(["message"]));
+    }
+
+    #[test]
+    fn later_polls_advance_the_offset() {
+        assert_eq!(poll_request_body(Some(42))["offset"], json!(42));
+    }
+
+    #[test]
+    fn send_body_carries_thread_and_reply() {
+        let mut message = OutboundMessage::text("telegram", "4242", "hi");
+        message
+            .metadata
+            .insert("message_thread_id".into(), json!(11));
+        let body = send_request_body(&message, Some(7));
+        assert_eq!(body["chat_id"], "4242");
+        assert_eq!(body["text"], "hi");
+        assert_eq!(body["message_thread_id"], json!(11));
+        assert_eq!(body["reply_to_message_id"], json!(7));
+    }
+
+    #[test]
+    fn short_text_is_one_chunk() {
+        assert_eq!(split_for_telegram("hello", 100), vec!["hello"]);
+    }
+
+    #[test]
+    fn long_text_splits_without_exceeding_the_limit() {
+        let text = "word ".repeat(500);
+        let chunks = split_for_telegram(&text, 100);
+        assert!(chunks.len() > 1);
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= 100,
+                "chunk of {} chars exceeds the limit",
+                chunk.chars().count()
+            );
+        }
+        // Nothing lost in the split.
+        assert_eq!(chunks.join(""), text);
+    }
+
+    #[test]
+    fn a_single_overlong_line_is_still_split() {
+        let text = "x".repeat(500);
+        let chunks = split_for_telegram(&text, 100);
+        assert!(chunks.len() >= 5);
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= 100);
+        }
+        assert_eq!(chunks.join(""), text);
+    }
+
+    #[test]
+    fn the_token_never_survives_into_an_error() {
+        // The token is in the path, so any URL echoed into a log leaks it.
+        let url = "https://api.telegram.org/bot123456:ABC-DEF/getUpdates";
+        let redacted = redact(url);
+        assert!(
+            !redacted.contains("123456:ABC-DEF"),
+            "token leaked: {redacted}"
+        );
+        assert!(redacted.contains("/bot<token>"), "got {redacted}");
+    }
+
+    #[test]
+    fn redaction_leaves_an_unexpected_url_alone() {
+        assert_eq!(redact("https://example.com/x"), "https://example.com/x");
+    }
+}

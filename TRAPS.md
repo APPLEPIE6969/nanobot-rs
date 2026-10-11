@@ -266,3 +266,26 @@ A transcript holding only the questions and the reply loses everything the
 model learned. The next turn sees a conclusion with no evidence behind it
 and cannot check the work. Persist tool calls and results too, before the
 final reply so the transcript reads in the order it happened.
+
+### Tokens live in URLs, so redact before logging
+
+The Telegram Bot API puts the token in the path. Any error that echoes the
+URL -- a transport error string, a status message -- leaks it into a log
+file. Redact at the point of formatting, not at the log sink, because a
+redactor at the sink is one config change away from being skipped.
+
+Verified by test: a URL with a token in it must not retain the token.
+
+### An offset must advance past skipped updates
+
+Updates that carry nothing to answer are still updates. If the offset does
+not move past them, Telegram returns the same batch on every poll and the
+bot loops forever on a message it will never handle.
+
+### Redaction that re-appends the thing it removes
+
+A format string with a stray inline capture produced
+`.../bot<token>/getUpdates<the token again>`. The function under test was
+the one preventing exactly that leak. Write the format string, then read it
+back -- an unused-looking `{}` is easy to miss and here it undid the whole
+function.

@@ -177,3 +177,25 @@ Also: `Gateway` retains its `InboundSink`. Dropping the only sender closes
 the inbound queue, and `recv` then returns `None` -- indistinguishable
 from a clean shutdown, so the gateway started, printed its banner, and
 exited zero without processing anything.
+
+---
+
+## TELEGRAM - Telegram channel over long polling
+
+Long polling, not a webhook: a webhook needs a public HTTPS URL and a
+certificate, which a desktop or home network does not have. The token is
+in the path of every Bot API URL, so `redact` strips it before any URL
+reaches a log.
+
+Updates that carry nothing to answer -- joins, edits, photos -- are
+skipped rather than turned into empty questions, and the poll offset still
+advances past them, or the server returns the same batch forever. Forum
+topics get their own session key; merging them would leak one topic's
+history into another's context. Replies over 4096 characters are split.
+
+Attached to the gateway: starts only when enabled *and* configured, and
+verifies the token with `getMe` before polling, so a bad credential is a
+startup message rather than a channel that quietly receives nothing.
+
+Not verified live. The token in `.env` is empty and the one supplied in
+conversation has been treated as exposed and not used.

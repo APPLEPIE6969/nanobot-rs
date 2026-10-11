@@ -55,6 +55,14 @@ impl ShutdownHandle {
     pub fn is_shutting_down(&self) -> bool {
         *self.tx.borrow()
     }
+
+    /// A receiver that becomes ready when shutdown is requested.
+    ///
+    /// For subsystems that run alongside the gateway -- channels -- so they
+    /// stop with it rather than being killed with the process.
+    pub fn subscribe(&self) -> watch::Receiver<bool> {
+        self.tx.subscribe()
+    }
 }
 
 /// Publishes replies back to whoever is listening.

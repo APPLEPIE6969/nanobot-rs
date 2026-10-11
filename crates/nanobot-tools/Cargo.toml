@@ -12,6 +12,7 @@ nanobot-types.workspace = true
 nanobot-config.workspace = true
 nanobot-provider.workspace = true
 nanobot-bus.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
