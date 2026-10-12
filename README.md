@@ -1,7 +1,12 @@
 # nanobot-rs
 
-A low-memory Rust port of [HKUDS/nanobot](https://github.com/HKUDS/nanobot) v0.3.5 —
+A low-memory Rust port of **[HKUDS/nanobot](https://github.com/HKUDS/nanobot)** v0.3.5 —
 a personal AI assistant you talk to over Telegram.
+
+This exists because of [nanobot](https://github.com/HKUDS/nanobot). The design,
+the tools, the config schema and the chat behaviour are all Xubin Ren's and the
+nanobot contributors' work; this is a Rust implementation of it, not a different
+idea. If you want to see where the behaviour comes from, read that first.
 
 It is not a rewrite with different design goals. The point is **behavioural
 compatibility**: the same tools, the same config schema, the same on-disk formats,
@@ -150,15 +155,25 @@ UI.
 
 ---
 
-## Licence
+## Licence and acknowledgements
 
 MIT — see [`LICENSE`](LICENSE).
 
-This is an independent implementation. It is not affiliated with or endorsed by
-HKUDS. It reimplements HKUDS/nanobot (MIT, © 2025-present Xubin Ren and the
-nanobot contributors) as a behavioural specification, and consulted
-[open-vibe/nanobot-rs](https://github.com/open-vibe/nanobot-rs) (MIT) as a
-reference implementation. Provenance, including what was measured and what a
-comparison could not settle, is in [`NOTICE.md`](NOTICE.md).
+**nanobot** is the project this is a port of.
+[HKUDS/nanobot](https://github.com/HKUDS/nanobot) v0.3.5, MIT,
+© 2025-present Xubin Ren and the nanobot contributors. Everything about *what*
+nanobot does — the tool set, the `Tool` contract and its JSON Schemas, the
+configuration keys, the session and memory formats, the error text the model sees,
+the command names — is theirs, read out of the Python source and reimplemented
+here. Please support them: <https://github.com/HKUDS/nanobot>.
+
+**open-vibe** made a Rust nanobot first.
+[open-vibe/nanobot-rs](https://github.com/open-vibe/nanobot-rs), MIT,
+© 2026 open-vibe contributors. It is the reference this workspace was set up
+against, and the reason a Rust port was worth attempting. Thank you.
+
+This is an independent implementation, not affiliated with or endorsed by either
+project. Provenance — including what was measured about it and what that
+measurement could not settle — is in [`NOTICE.md`](NOTICE.md).
 
 [`CHANGELOG.md`](CHANGELOG.md) records what changed and why, newest first.

@@ -31,14 +31,15 @@ observable contracts:
 - License: MIT
 - Copyright (c) 2026 open-vibe contributors
 
-**Consulted as a reference implementation.** When this workspace was set up,
-open-vibe's channel implementations were assessed as worth taking rather than
-rewriting, and open-vibe's `Tool` trait was **deliberately rejected**: it lacks
-`cast_params` and the `read_only` / `concurrency_safe` / `exclusive` markers, and
-its validator ignores `additionalProperties`, union types, `nullable`, and
-`minItems`/`maxItems`. `Tool` and the schema validation here are ported from
-nanobot's `tools/base.py` instead. Both of those claims were checked against
-open-vibe's source when this notice was written.
+**Thanks.** open-vibe/nanobot-rs is the project that made a Rust nanobot worth
+attempting, and it was the reference this one was set up against. Its channel
+implementations were assessed as worth taking rather than rewriting, and the
+plan at the time said so. Its `Tool` trait was looked at closely and deliberately
+**not** used: it lacks `cast_params` and the `read_only` / `concurrency_safe` /
+`exclusive` markers, and its validator ignores `additionalProperties`, union
+types, `nullable`, and `minItems`/`maxItems`, so `Tool` and the schema validation
+here are ported from nanobot's `tools/base.py` instead. Both of those points were
+checked against open-vibe's source when this notice was written.
 
 **No file in this repository is a copy of an open-vibe file.** An earlier version
 of this notice asserted a file-by-file derivation map naming crates that do not
@@ -46,10 +47,10 @@ exist here (`nanobot-channel-telegram`, `nanobot-gateway`, and a vendored
 `lark-websocket-protobuf` patch). None of those paths are in this tree, and
 publishing the map would have been a false statement about provenance.
 
-What can actually be demonstrated is weaker, and is stated as such. Comparing every
-non-trivial, non-comment line of this repository's Rust sources against every such
-line in open-vibe's, the highest match on any file is boilerplate of the kind two
-people writing Rust against the same domain produce anyway:
+For the record, and without making anything of it: comparing every non-trivial,
+non-comment line of this repository's Rust sources against open-vibe's, the
+matches are boilerplate of the kind two people writing Rust against the same
+domain produce anyway:
 
 ```rust
 use serde_json::{Map, Value};
@@ -65,17 +66,14 @@ markers, and its validator ignores `additionalProperties`, union types,
 `nullable`, and `minItems`/`maxItems`. `Tool` and the schema validation here are
 ported from nanobot's `tools/base.py` instead.
 
-### Known limit of the above
+### A note on how far that comparison goes
 
-A line-level comparison cannot distinguish "written independently" from "read and
-then rewritten". Someone who works from a reference implementation produces a file
-with almost no identical lines while still being derived in spirit.
-
-So the accurate claim is the narrow one: **no file here is textually copied from
-open-vibe.** Whether any part was derived by reading it first is not something a
-line matcher can settle, and this notice does not claim to have settled it. If you
-know that some of it was, the honest fix is to say which parts in this section —
-not to leave a file map that has never been true.
+A line-level comparison cannot distinguish "written independently" from "read the
+reference, then rewrote it". Both produce a file with almost no identical lines.
+So the claim being made here is the narrow one: no file is textually copied from
+open-vibe. Whether any part was informed by reading it first is not something this
+method settles, and it is not worth over-claiming in either direction — the credit
+above stands either way.
 
 ---
 
