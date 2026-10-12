@@ -22,19 +22,24 @@ reaching the model rather than sitting in a file. Platform detection is a real
 runtime query via `os_info`, matching upstream's `platform.system()` instead of
 the compile-time `std::env::consts::OS`.
 
-**Next piece: a minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
-`/history`). `/stop` has no mechanism yet -- the gateway cannot cancel an
-in-flight turn. Then compaction -- both the `/compact` command and the agent
-self-compacting when the request it is about to send does not fit -- the engine
-is done, but `/compact` as a user command is still missing. `GAPS.md` has the
-revised priority and the full inventory.
-
-**Message coalescing:** a burst of messages currently gets one reply each -- 18
-messages produced 18 replies in about a second. A run of messages for one session
-should produce a single answer.
+**Next piece: message coalescing.** A burst of messages currently gets one reply
+each -- 18 messages produced 18 replies in about a second. A run of messages for
+one session should produce a single answer. Then Phase D's remaining items:
+pairing end to end, and `/start` handling, which Telegram sends automatically and
+the model currently sees as a bare `/start`.
 
 Phase D gate still open: pairing end to end, and `/start` handling — Telegram
 clients send it automatically and the model currently sees a bare `/start`.
+
+**Slash commands work: `/help`, `/status`, `/new`, `/history`, `/compact`,
+`/stop`.** Handled in the agent loop, so every channel gets them; `/stop` is the
+exception and is intercepted by the gateway, because a running turn marks its
+session busy and a `/stop` through the normal path would be delivered only once
+it had nothing left to cancel. Unknown slash-words fall through to the model.
+
+All verified live except `/stop`, which needs a turn in flight to be meaningful
+and is covered by a gateway test asserting the task is actually aborted and never
+delivers a reply afterwards.
 
 **Compaction works, both halves.** `Compactor` folds a transcript into a
 checkpoint; `AgentLoop` triggers it on request pressure, measuring the request it
@@ -48,10 +53,9 @@ forced by append-only: a checkpoint written now lands at the end of the file, so
 index it reaches, and the raw transcript is never rewritten -- a bad summary can
 be discarded and rebuilt.
 
-Known limits: `/compact` as a user command is still absent (the engine works,
-nothing invokes it directly); compaction advances the checkpoint only as far as
-its material budget allowed, so a very large fold takes several passes; and the
-60k-char trigger is a proxy for tokens, not a token count.
+Known limits: compaction advances the checkpoint only as far as its material
+budget allowed, so a very large fold takes several passes; and the 60k-char
+trigger is a char proxy for tokens, not a token count.
 
 ---
 
@@ -63,7 +67,7 @@ Commands actually run, and what they said.
 cargo fmt --all --check                                    0
 cargo clippy --workspace --all-targets -- -D warnings      0
 cargo build --workspace                                    0
-cargo test --workspace                                     529 passed
+cargo test --workspace                                     552 passed
 ```
 
 Live against NVIDIA NIM (`.env` credential):
@@ -90,6 +94,22 @@ It only worked after clearing a stale `OPENROUTER_API_KEY` from the machine
 environment. That variable outranks `.env` by design, so the binary sent the old
 key and got an opaque 401 while the same key from the file worked over raw
 HTTPS. See `TRAPS.md`.
+
+compacted before send folded=40 summarised=true                model-written summary
+oldest content after compaction                               still reachable
+```
+
+Live slash commands, release binary:
+
+```
+/help        command list, printed by the loop and not the model
+/status      model, workspace, 58 stored turns, summary covers 36
+/new         "Session reset. Nothing carried over."
+/new (again) "Nothing to reset - this session was already empty."
+/history     last turns, truncated at 200 chars with an ellipsis
+/compact     "Nothing to compact yet" on a short session; the transcript was
+             untouched and the memory survived
+```
 
 `nanobot gateway` starts headless with no TTY, holds **12.7 MB** (budget: under
 40 MB idle), and stops on Ctrl-C after draining in-flight turns.
@@ -148,6 +168,16 @@ Stated plainly so it is not mistaken for done:
   refactored, with open bug reports. Re-deriving it means porting against a moving
   target; worth its own focused session.
 
+
+```
+===== /help =====        command list, printed by the loop, not the model
+===== /status =====      model, workspace, 58 stored turns, summary covers 36
+===== /new =====         Session reset. Nothing carried over.
+===== /new (again) ===== Nothing to reset - this session was already empty.
+===== /history =====     last turns, truncated at 200 chars with an ellipsis
+===== /compact =====     "Nothing to compact yet" on a short session; the
+                        transcript was untouched and the memory survived
+```
 ---
 
 ## Open questions

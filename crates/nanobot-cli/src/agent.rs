@@ -288,11 +288,20 @@ pub async fn run_once(
                 .await
                 .map_err(provider_error_from)?;
             output.finish_line();
-            // Streaming printed the text as it went; the outcome carries no copy
-            // so a long answer is not held twice.
+            // Streaming printed the text as it went, so there is usually nothing
+            // left to print. A slash command is the exception: it answers
+            // without ever touching the stream, so its reply has to be written
+            // here. Without this, `/help` produced no output at all and the CLI
+            // then reported the model as having returned nothing -- blaming the
+            // model for a reply that was never streamed.
+            let produced_text = counter.saw_text();
+            if !produced_text && !turn.result.content.trim().is_empty() {
+                output.print_line(&turn.result.content);
+                output.finish_line();
+            }
             Ok(AgentOutcome {
                 provider: provider_name,
-                produced_text: counter.saw_text(),
+                produced_text: produced_text || !turn.result.content.trim().is_empty(),
                 error: turn.result.error,
                 tools_used: turn.result.tools_used,
                 ..Default::default()

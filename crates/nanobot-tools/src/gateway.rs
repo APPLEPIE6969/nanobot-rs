@@ -20,10 +20,11 @@
 //! disk. The only retained state is the set of in-flight session keys.
 
 use crate::agent_loop::{AgentLoop, LoopError, TurnOutcome};
+use crate::commands::{self, Command};
 use crate::streaming::StreamPublisher;
 use nanobot_bus::{InboundReceiver, InboundSink, MessageBus};
-use nanobot_types::{InboundMessage, LlmUsage};
-use std::collections::HashSet;
+use nanobot_types::{InboundMessage, LlmUsage, OutboundMessage};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
@@ -126,7 +127,9 @@ impl Gateway {
     /// would replay it as though the agent had ignored it.
     pub async fn run(mut self, agent: AgentLoop, unified: bool) -> Result<(), GatewayError> {
         let mut rx = self.shutdown.subscribe();
-        let mut running: HashSet<String> = HashSet::new();
+        // Session -> the handle that can abort its turn. Not a plain set:
+        // /stop has to reach the specific task, and only the handle can stop it.
+        let mut running: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
         // Messages held because their session is mid-turn. Bounded by the
         // bus queue depth, which is already bounded.
         let mut pending: Vec<(String, InboundMessage)> = Vec::new();
@@ -154,7 +157,36 @@ impl Gateway {
                     // would interleave. It is *held*, not dropped: `recv` has
                     // already removed it from the bus queue, so discarding it
                     // here loses the user's message entirely.
-                    if running.contains(&key) {
+                    // `/stop` is handled here and nowhere else, and it must come *before* the
+                    // busy check below. A turn in flight marks its session busy,
+                    // so a `/stop` arriving through the normal path would be
+                    // held as pending -- delivered precisely when it is no longer
+                    // needed, having cancelled nothing. By then the turn it was
+                    // meant to stop has already finished.
+                    if commands::parse(&message.content) == Some(Command::Stop) {
+                        if let Some(handle) = running.get(&key) {
+                            handle.abort();
+                            // Left in `running` on purpose. The aborted task is
+                            // still in the JoinSet and reaping is what clears it,
+                            // so removing the entry now would let a new message
+                            // start a turn alongside one that is still winding
+                            // down.
+                            let reply = OutboundMessage::text(
+                                &message.channel,
+                                &message.chat_id,
+                                "Stopped. Nothing further will be sent for that turn.",
+                            );
+                            if bus.publish_outbound(reply).is_err() {
+                                tracing::debug!(session = %key, "/stop reply dropped");
+                            }
+                            continue;
+                        }
+                        // Nothing running: fall through, so the loop answers
+                        // "nothing to stop" rather than the gateway staying
+                        // silent on a command it did not act on.
+                    }
+
+                    if running.contains_key(&key) {
                         pending.push((key, message));
                         continue;
                     }
@@ -208,24 +240,25 @@ fn start_turn(
     agent: &AgentLoop,
     bus: &OutboundHandle,
     unified: bool,
-    running: &mut HashSet<String>,
+    running: &mut HashMap<String, tokio::task::AbortHandle>,
     tasks: &mut tokio::task::JoinSet<String>,
 ) {
-    running.insert(key.to_string());
     let agent = agent.clone();
     let bus = bus.clone();
-    let key = key.to_string();
-    tasks.spawn(async move {
+    let task_key = key.to_string();
+    let log_key = key.to_string();
+    let handle = tasks.spawn(async move {
         if let Some(turn) = run_turn(&agent, &bus, &message, unified).await {
             if bus.publish_outbound(turn.outbound).is_err() {
                 tracing::debug!(
-                    session = %key,
+                    session = %log_key,
                     "nobody is subscribed for outbound; the reply was dropped"
                 );
             }
         }
-        key
+        task_key
     });
+    running.insert(key.to_string(), handle);
 }
 
 /// Mints stream ids. Monotonic, so two turns in one chat never share one.
@@ -314,8 +347,7 @@ mod tests {
     use crate::registry::ToolRegistry;
     use async_trait::async_trait;
     use nanobot_provider::{Completion, CompletionRequest, EventSink};
-    use nanobot_types::OutboundMessage;
-    use nanobot_types::{InboundMessage, LlmUsage};
+    use nanobot_types::{InboundMessage, LlmUsage, OutboundMessage};
     use std::sync::Mutex;
 
     /// Answers after a delay, so ordering and concurrency can be observed.
@@ -419,6 +451,81 @@ mod tests {
             .await
             .expect("timed out waiting for a reply")
             .expect("broadcast closed")
+    }
+
+    #[tokio::test]
+    async fn stop_aborts_the_turn_in_flight() {
+        // The one command that cannot live in the agent loop. A running turn
+        // marks its session busy, so a `/stop` arriving through the normal path
+        // would be held as pending and delivered precisely when it is no longer
+        // needed -- having cancelled nothing. The gateway has to intercept it
+        // before the busy check, and has to abort the task rather than merely
+        // stop listening to it.
+        let tmp = temp();
+        // Long enough that the turn is certainly still running when `/stop` lands.
+        let (agent, _) = agent(&tmp.0, 3_000);
+        let gateway = Gateway::new(MessageBus::with_limits(16, 600));
+        let sink = gateway.sink();
+        let mut rx = gateway.outbound().subscribe_outbound();
+        let shutdown = gateway.shutdown_handle();
+
+        let worker = tokio::spawn(gateway.run(agent, false));
+        sink.enqueue(inbound("telegram", "1", "a long question"))
+            .await
+            .unwrap();
+        // Let the turn actually start before cancelling it.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        sink.enqueue(inbound("telegram", "1", "/stop"))
+            .await
+            .unwrap();
+
+        let reply = next_outbound(&mut rx).await;
+        assert!(
+            reply.content.contains("Stopped"),
+            "expected a stop acknowledgement, got {:?}",
+            reply.content
+        );
+
+        // The aborted turn must never publish a reply afterwards.
+        let leaked = tokio::time::timeout(std::time::Duration::from_millis(4_500), rx.recv())
+            .await
+            .ok()
+            .and_then(|received| received.ok())
+            .map(|message| message.content);
+        assert!(
+            leaked
+                .as_deref()
+                .is_none_or(|text| text.contains("Stopped")),
+            "the cancelled turn still delivered: {leaked:?}"
+        );
+
+        shutdown.shutdown();
+        worker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_with_nothing_running_says_so_rather_than_staying_silent() {
+        let tmp = temp();
+        let (agent, _) = agent(&tmp.0, 0);
+        let gateway = Gateway::new(MessageBus::with_limits(16, 600));
+        let sink = gateway.sink();
+        let mut rx = gateway.outbound().subscribe_outbound();
+        let shutdown = gateway.shutdown_handle();
+
+        let worker = tokio::spawn(gateway.run(agent, false));
+        sink.enqueue(inbound("telegram", "9", "/stop"))
+            .await
+            .unwrap();
+
+        let reply = next_outbound(&mut rx).await;
+        assert!(
+            reply.content.contains("Nothing to stop"),
+            "a no-op /stop was silent: {:?}",
+            reply.content
+        );
+
+        shutdown.shutdown();
+        worker.await.unwrap().unwrap();
     }
 
     #[tokio::test]

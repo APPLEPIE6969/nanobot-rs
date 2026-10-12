@@ -52,6 +52,54 @@ the fix provably touches the compaction path and nothing else.
 
 fmt, clippy -D warnings, build clean; 533 tests pass.
 
+## 2026-10-12 - Slash commands: /help /status /new /history /compact /stop
+
+Closes the last gap in the documented priority list. Commands are handled inside
+the agent loop, so Telegram, `agent -m`, and any future channel get the same set
+from one place, and a command never reaches the model -- which would answer
+`/new` as prose, having never heard of it.
+
+Unknown slash-words fall through to the model on purpose. `/usr/bin/env is on
+the path` is a legitimate question, and making it unaskable would be a
+regression in ordinary conversation.
+
+**`/stop` could not go in the loop, and that is structural.** A turn in flight
+marks its session busy, so a `/stop` through the normal path is held as pending
+and delivered precisely when it is no longer needed, having cancelled nothing.
+The gateway intercepts it *before* the busy check and aborts the task by handle
+-- `running` became a `HashMap<String, AbortHandle>` rather than a set, because
+only the handle can stop a specific turn. A `/stop` with nothing running falls
+through and gets an explicit "nothing to stop" rather than silence.
+
+Commands are not persisted. Replaying `/new` from history would tell the model the
+user reset a session they never did, and would re-run `/compact` on every later
+turn.
+
+**Two CLI bugs the commands exposed.** `run_command` left `result.content` empty
+because the reply lived in `outbound` -- and the CLI prints `result.content`, so
+every command reported the model as having returned no text. Then the streaming
+branch, which is the default output mode, relies on the printer having emitted
+text as it went; commands bypass the stream entirely, so `/help` produced no
+output at all and was then blamed on the model. Both are fixed, and the stream
+branch now writes the content when nothing was streamed.
+
+`/status` reports the summary coverage alongside the stored turn count, because
+the number the model actually sees differs from the number on disk once a session
+is compacted. Reporting only the stored count suggests a long session is fully
+remembered when most of it is summarised.
+
+`/history` truncates each turn at 200 characters and marks the cut with an
+ellipsis. An unmarked truncation reads as a complete turn and makes the listing
+misleading.
+
+Live: `/help`, `/status`, `/new` (including the honest no-op), `/history`, and
+`/compact` all verified against the release binary. `/compact` correctly declines
+a short session without touching the transcript.
+
+```
+fmt=0  clippy=0  build=0  552 tests passed
+```
+
 ## 2026-10-12 - Compaction built, and a chunk-seam bug it exposed
 
 Closes the standing limitation: the replay window had no live verification because

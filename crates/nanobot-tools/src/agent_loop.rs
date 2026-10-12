@@ -174,6 +174,12 @@ impl AgentLoop {
     ) -> Result<TurnOutcome, LoopError> {
         let key = self.session_key_for(inbound, unified);
 
+        // Answered before any request is built. A command handed to the model comes
+        // back as prose, because the model has never heard of `/new`.
+        if let Some(command) = crate::commands::parse(&inbound.content) {
+            return self.run_command(command, &key, inbound, sink).await;
+        }
+
         // Checked before loading so a channel that requires an existing session
         // is refused rather than silently creating one.
         if inbound.require_existing_session && !self.store.exists(&key) {
@@ -363,6 +369,71 @@ impl AgentLoop {
     ///
     /// A transcript that cannot be written is a lost turn, but failing the whole
     /// command over it would mean the user gets neither answer nor record.
+    /// Answers a slash command without involving the model.
+    ///
+    /// Every branch produces a real reply: a command that ends silently reads as
+    /// a dropped message, and a user who typed `/new` and saw nothing has no way
+    /// to tell a no-op from a failure.
+    pub async fn run_command(
+        &self,
+        command: crate::commands::Command,
+        key: &str,
+        inbound: &InboundMessage,
+        sink: &mut dyn nanobot_provider::EventSink,
+    ) -> Result<TurnOutcome, LoopError> {
+        let body = match command {
+            crate::commands::Command::Compact => match self.compact(key, sink).await {
+                Ok(Some(report)) => {
+                    let how = if report.summarised {
+                        "summarised by the model"
+                    } else {
+                        // Said plainly rather than hidden: the turn worked, but the
+                        // summary is verbatim text until a later compaction
+                        // succeeds, and the user should know which they have.
+                        "kept verbatim — the summary call did not succeed this time"
+                    };
+                    format!(
+                        "Compacted: folded {} turn(s), {} ({}) char summary.",
+                        report.folded, report.summary_chars, how
+                    )
+                }
+                Ok(None) => "Nothing to compact yet — this session is still short.".to_string(),
+                Err(err) => format!("Compaction failed: {err}"),
+            },
+            crate::commands::Command::Stop => {
+                // Reached only when no turn was in flight. The gateway intercepts
+                // `/stop` while one is, so getting here means there was nothing
+                // to cancel.
+                "Nothing to stop — no turn is running.".to_string()
+            }
+            other => {
+                crate::commands::run(other, &self.store, key, &self.config.model, &self.workspace)
+                    .unwrap_or_else(|| "That command is not available here.".to_string())
+            }
+        };
+
+        // Commands are not persisted to the transcript. Replaying `/new` on a
+        // later turn would tell the model the user reset a session they never
+        // did, and would re-run `/compact` from history.
+        Ok(TurnOutcome {
+            session_key: key.to_string(),
+            outbound: OutboundMessage::text(&inbound.channel, &inbound.chat_id, body.clone()),
+            result: runner::AgentRunResult {
+                // Carried here as well as in `outbound`, because the CLI prints
+                // `result.content`. Leaving it empty made every command look
+                // like a turn that produced no text, and the CLI reported the
+                // model as having failed when nothing had called it.
+                content: body,
+                messages: Vec::new(),
+                tools_used: Vec::new(),
+                usage: nanobot_types::LlmUsage::default(),
+                iterations: 0,
+                stop_reason: runner::RunStopReason::Completed,
+                error: None,
+            },
+        })
+    }
+
     /// Folds `key` into a checkpoint, returning what the compaction did.
     ///
     /// Compaction shares the turn's sink rather than opening its own: a
@@ -458,7 +529,6 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use nanobot_provider::{Completion, CompletionRequest, EventSink, StopReason, ToolCall};
-    use nanobot_types::LlmUsage;
     use serde_json::json;
     use std::sync::Mutex;
 
@@ -515,7 +585,7 @@ mod tests {
             reasoning: String::new(),
             tool_calls: vec![],
             stop_reason: StopReason::EndTurn,
-            usage: LlmUsage::default(),
+            usage: nanobot_types::LlmUsage::default(),
         }
     }
 
@@ -745,7 +815,7 @@ mod tests {
                         arguments: json!({}),
                     }],
                     stop_reason: StopReason::ToolUse,
-                    usage: LlmUsage::default(),
+                    usage: nanobot_types::LlmUsage::default(),
                 })
             }
         }
@@ -831,6 +901,58 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_command_is_answered_without_calling_the_model() {
+        // The proof that a command is intercepted: a provider with an empty
+        // script would answer "done" if it were consulted, and the
+        // summarisation reply is distinct from that, so the assertion is on the
+        // content rather than on the provider being quiet.
+        let tmp = temp();
+        let (loop_, _provider) = loop_for(&tmp.0, scripted(vec![]));
+
+        let mut sink = nanobot_provider::NullSink;
+        let turn = loop_
+            .handle(&inbound("cli", "c1", "/help"), &mut sink, false)
+            .await
+            .unwrap();
+
+        assert!(
+            turn.result.content.contains("/compact"),
+            "help text missing: {:?}",
+            turn.result.content
+        );
+        assert!(
+            turn.outbound.content.contains("/compact"),
+            "outbound body missing: {:?}",
+            turn.outbound.content
+        );
+        // A command is not conversation, so it is never persisted.
+        assert!(
+            !SessionStore::new(&tmp.0).exists("telegram:c1"),
+            "a command was written to the transcript"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_slash_word_is_answered_by_the_model_not_rejected() {
+        // Making `/usr/bin/env` unaskable would be a regression in ordinary
+        // conversation, so an unrecognised slash-word has to fall through.
+        let tmp = temp();
+        let (loop_, _provider) = loop_for(&tmp.0, scripted(vec![text("model answer")]));
+
+        let mut sink = nanobot_provider::NullSink;
+        let turn = loop_
+            .handle(
+                &inbound("cli", "c2", "/usr/bin/env is on the path"),
+                &mut sink,
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(turn.result.content, "model answer");
     }
 
     #[tokio::test]

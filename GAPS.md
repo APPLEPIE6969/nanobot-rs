@@ -101,25 +101,32 @@ restore-workspace`.
 - **Audio transcription** — 263 lines.
 - **Subagents** — `spawn.py`, `subagent_channel_display.py`.
 
-## Slash commands: 0 of 15
+## Slash commands: 6 of 19
 
-**None are implemented.** A `/command` sent to the bot today is treated as
-ordinary user text and handed to the model, which will cheerfully answer it as a
-question. That is a visible failure: a user who knows nanobot types `/new` and
-gets prose back.
+**The cheapest subset is done and verified live**: `/help`, `/status`, `/new`,
+`/stop`, `/history`, `/compact`. `/start` is an alias of `/help`, `/reset` of
+`/new`, and `/cancel` of `/stop`, matching Telegram clients that send `/start`
+automatically.
+
+A `/command` that is not in that set is still handed to the model, which will
+answer it as a question. That is deliberate rather than a gap: `/usr/bin/env is on
+the path` is a legitimate question, and rejecting every unrecognised slash-word
+would make ordinary conversation worse. The failure mode is a user expecting a
+command and getting prose, which is the same as before for the commands that are
+genuinely missing.
 
 Upstream registers these in `nanobot/command/builtin.py`:
 
 | Command | Purpose |
 |---|---|
-| `/help` | List available slash commands |
-| `/new` | Stop active task and start a fresh session |
-| `/stop` | Cancel active tasks and subagents for the session |
+| `/help` | List available slash commands — **done** |
+| `/new` | Stop active task and start a fresh session — **done** |
+| `/stop` | Cancel active tasks and subagents for the session — **done** |
 | `/restart` | Restart the process |
-| `/status` | Status message for the session |
+| `/status` | Status message for the session — **done** |
 | `/model` | Show or switch model presets |
-| `/compact` | Compact the current session without resetting it |
-| `/history` | Last N messages of the session (default 10, max 50) |
+| `/compact` | Compact the current session without resetting it — **done** |
+| `/history` | Last N messages of the session (default 10, max 50) — **done** |
 | `/goal` | Mark this turn as an explicit sustained-goal request |
 | `/dream` | Manually trigger a Dream consolidation run |
 | `/skill` | List enabled skills (name and description) |
@@ -134,29 +141,39 @@ Upstream registers these in `nanobot/command/builtin.py`:
 
 Notes that matter for design:
 
-- `/compact` needs the compaction engine, which is itself missing. `/dream*`
-  needs the Dream/memory subsystem. `/skill` needs skills. `/pairing` needs
-  pairing. Each command is blocked on a subsystem, not on its own parsing.
+- `/model` is the cheapest of the remainder: it only reports state, and switching
+  would mean rebuilding the provider behind the loop. `/restart` needs process
+  supervision. The `/dream*`, `/skill`, `/trigger` and `/pairing` families each
+  need a subsystem that does not exist yet -- they are blocked on the subsystem,
+  not on their parsing.
 - `builtin_command_starts_agent_turn(text)` exists upstream to distinguish
   commands that *should* start a model turn from ones that only reply locally.
-  That distinction is worth porting with the router.
-- `/stop` requires cancelling an in-flight turn. `Gateway` currently drops a
-  queued message for a busy session but cannot cancel one already running, so
-  this command has no mechanism behind it yet.
+  That distinction is worth porting with the router; today every command replies
+  locally.
+- **`/stop` needed a structural change, not just a handler.** A running turn
+  marks its session busy, so a `/stop` sent through the normal path is held as
+  pending and delivered precisely when it is no longer needed, having cancelled
+  nothing. The gateway has to intercept it before the busy check and abort the
+  task by handle, which is why `running` is a map of `AbortHandle` rather than a
+  set. Subagent cancellation, the other half of upstream's `/stop`, has no
+  counterpart here at all.
+- Commands are answered in `AgentLoop` and deliberately not persisted to the
+  transcript: replaying `/new` from history would tell the model the user reset a
+  session they never did, and would re-run `/compact` on every later turn.
 
-Cheapest useful subset, roughly in dependency order: `/help`, `/status`,
-`/new`, `/stop`, `/history`. Five of these need little beyond what exists.
+## System prompt: built, and narrower than upstream's
 
-## System prompt: none at all
+**Done.** `prompts.rs` builds the system prompt per turn and `AgentLoop`
+prepends it. The tool list is generated from the registry rather than
+hardcoded, and the platform is detected at runtime via `os_info` to match
+upstream's `platform.system()` rather than the compile-time
+`std::env::consts::OS`. Verified live: the agent reports its platform and
+workspace correctly, so identity is reaching the model rather than sitting in a
+file.
 
-**We send no system prompt.** `AgentLoop` builds messages from the session
-transcript plus the user's text, and nothing more. There is no identity, no
-description of the workspace, no instruction about tool use.
-
-This is the single most visible difference in behaviour, and it explains why the
-bot answers "hi" with a generic greeting rather than acting like an agent. It
-also means the port cannot yet reproduce upstream's behaviour on any prompt
-where the system prompt matters — which is most of them.
+It is narrower than upstream's, which layers workspace prompts, persona files and
+per-channel formatting on top. The bones -- identity, workspace, tools, channel
+format, external-content framing -- are present; the layered templates are not.
 
 Upstream builds prompts in `nanobot/utils/prompt_templates.py` and
 `workspace_prompts.py`. Neither exists here. This is not a detail to bolt on at
@@ -216,18 +233,21 @@ memory) are related but distinct, and this port has neither.
 
 ## Compaction: `/compact`, and the agent compacting itself
 
-Not started. This is the durability ceiling and the thing a long session hits
+Built and verified live. This was the durability ceiling and the thing a long session hits
 first, so it is worth being precise about the two distinct capabilities.
 
 ### 1. `/compact` — the user asks
 
-In upstream's command table, and blocked on the engine below. Intended to
+Implemented in compaction.rs and wired to `/compact`. Intended to
 compact the current session *without resetting the conversation*, which is the
 difference from `/new`.
 
 ### 2. Self-compaction — the agent asks
 
-The more interesting half, and the one implied by "compact by yourself".
+Implemented: `AgentLoop` measures the request about to be sent and compacts when
+it exceeds `COMPACT_TRIGGER_CHARS`, rebuilding the messages from `replay` so the
+fold actually shrinks the request.
+
 Upstream's `AgentRunner` owns request-pressure compaction: it **checks the
 exact model-facing request before each provider call** and invokes the memory
 consolidator when the request is too large. No user command, no waiting for a
@@ -283,14 +303,11 @@ The gap analysis changed the order. The original plan treated compaction as the
 most impactful missing piece; that is still true for durability, but two things
 outrank it for *observable* behaviour:
 
-1. **System prompt.** Nothing is sent, so the agent has no identity. Every
-   response is affected, and it is the first thing a user would notice.
+1. ~~**System prompt.**~~ -- **done**, live verified.
 2. **A minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
    `/history`). Without it a user who knows nanobot types `/new` and gets prose.
-3. **Compaction** - both halves: the `/compact` command, and the agent
-   self-compacting when the request it is about to send does not fit. The
-   durability ceiling, and the thing a long session hits first. Note the
-   replay bug recorded below before writing any of it.
+3. ~~**Compaction**~~ -- **done**, both halves. The checkpoint is a sidecar rather
+   than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 4. **Message coalescing**, which is small and already understood.
 5. Skills, pairing, cron, triggers, security policy, the API server.
 

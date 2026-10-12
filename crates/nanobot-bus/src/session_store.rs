@@ -170,6 +170,35 @@ impl SessionStore {
         let _ = std::fs::remove_file(self.checkpoint_path(key));
     }
 
+    /// Whether a session has a checkpoint.
+    pub fn is_compacted(&self, key: &str) -> bool {
+        self.checkpoint(key).is_some()
+    }
+
+    /// Removes a session entirely: transcript and checkpoint.
+    ///
+    /// Both, deliberately. Leaving a checkpoint behind a deleted transcript would
+    /// make the next `/new` session replay a summary of a conversation that no
+    /// longer exists anywhere -- the new session would appear to remember things
+    /// it was never told.
+    ///
+    /// Reports whether anything was removed. A `/new` on a fresh session is a
+    /// no-op, and saying "reset" for it would be a lie about a state change.
+    pub fn reset(&self, key: &str) -> std::io::Result<bool> {
+        let mut removed = false;
+        let transcript = self.path_for(key);
+        if transcript.exists() {
+            std::fs::remove_file(&transcript)?;
+            removed = true;
+        }
+        let checkpoint = self.checkpoint_path(key);
+        if checkpoint.exists() {
+            std::fs::remove_file(&checkpoint)?;
+            removed = true;
+        }
+        Ok(removed)
+    }
+
     /// Absolute line index of each entry, paired with the entry itself.
     ///
     /// Indices count every line in the file, including any that failed to parse.
