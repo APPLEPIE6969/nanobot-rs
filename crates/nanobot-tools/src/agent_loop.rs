@@ -277,6 +277,20 @@ impl AgentLoop {
         self.persist_tool_traffic(&key, &result.messages, prompt_count);
 
         if !result.content.trim().is_empty() {
+            // A reply that stops mid-sentence is the failure users notice, and
+            // until `provider_stop` existed there was nothing to look at when it
+            // happened. Now the cause is logged with the turn, so the next one is
+            // diagnosable rather than a mystery -- and it is not an error, since
+            // a truncated answer is still an answer and the user should get it
+            // rather than a failure message instead.
+            if looks_truncated(&result.content) {
+                tracing::warn!(
+                    session = %key,
+                    provider_stop = ?result.provider_stop,
+                    chars = result.content.len(),
+                    "reply appears to have been cut off mid-sentence"
+                );
+            }
             self.append(&key, "assistant", &result.content, &[]);
         } else if let Some(error) = &result.error {
             self.append(&key, "assistant", error, &[]);
@@ -429,6 +443,7 @@ impl AgentLoop {
                 usage: nanobot_types::LlmUsage::default(),
                 iterations: 0,
                 stop_reason: runner::RunStopReason::Completed,
+                provider_stop: None,
                 error: None,
             },
         })
@@ -499,6 +514,39 @@ fn render_chars(message: &Message) -> usize {
         })
         .sum()
 }
+/// Whether a reply looks like it was cut off part-way.
+///
+/// Deliberately conservative: it only fires on text that ends with neither
+/// terminal punctuation nor a structural character. Markdown bullets and code
+/// fences legitimately end without punctuation, so a naive check would warn on
+/// every list -- which trains you to ignore the warning, which is worse than not
+/// having one. A reply ending `Just let` is the shape this catches.
+fn looks_truncated(text: &str) -> bool {
+    let body = text.trim_end();
+    // Too short to judge. A one-word answer has no sentence to be cut from.
+    if body.chars().count() < 40 {
+        return false;
+    }
+    // A list, code block or quoted span can end anywhere; not evidence of
+    // anything. Checked on the last non-blank line, because that is where a
+    // truncated reply would also land -- a reply cut mid-list looks identical.
+    let last = body
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim_start();
+    if last.starts_with(['-', '*', '+', '>'])
+        || last.ends_with('*')
+        || last.ends_with('`')
+        || last.ends_with(')')
+        || last.ends_with(']')
+    {
+        return false;
+    }
+    !body.ends_with(['.', '!', '?', ':', '"', '\'', '”', '。'])
+}
+
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -901,6 +949,26 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn truncation_detection_is_conservative() {
+        // The real reply that prompted this: a 1194-character answer ending
+        // "Just let". It must be caught.
+        assert!(looks_truncated(
+            "Here is a fairly long analysis of the playlist you shared with me. Just let"
+        ));
+
+        // A list legitimately ends without punctuation. Warning on every bullet
+        // point would train the reader to ignore the warning, which is worse
+        // than having none at all.
+        assert!(!looks_truncated(
+            "Here is what I found in your playlist:\n\n- The Opposites\n- Yes-R\n- Big2"
+        ));
+        assert!(!looks_truncated("A complete sentence that ends properly."));
+        assert!(!looks_truncated("Ends inside a code fence:"));
+        // Too short to have a sentence to be cut from.
+        assert!(!looks_truncated("Sure."));
     }
 
     #[tokio::test]

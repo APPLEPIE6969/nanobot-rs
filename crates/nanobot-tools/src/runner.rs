@@ -93,7 +93,17 @@ pub struct AgentRunResult {
     pub tools_used: Vec<String>,
     pub usage: LlmUsage,
     pub iterations: usize,
+    /// Why the turn ended. Loop-level, not provider-level: see `provider_stop`.
     pub stop_reason: RunStopReason,
+    /// Why the provider stopped on the final call.
+    ///
+    /// Kept separately because `stop_reason` cannot explain a truncated reply.
+    /// A reply cut off mid-sentence is either `MaxTokens` -- the fix is a larger
+    /// budget -- or a stream that ended without a finish reason, which is a
+    /// transport problem. Both look identical from the outside until you can see
+    /// which one happened, and losing this field makes every such report
+    /// undiagnosable after the fact.
+    pub provider_stop: Option<nanobot_provider::StopReason>,
     pub error: Option<String>,
 }
 
@@ -130,6 +140,7 @@ pub async fn run(
                 usage,
                 iterations: iteration + 1,
                 stop_reason: RunStopReason::Completed,
+                provider_stop: Some(response.stop_reason),
                 error: None,
             });
         }
@@ -182,6 +193,7 @@ pub async fn run(
                 usage,
                 iterations,
                 stop_reason: RunStopReason::MaxIterations,
+                provider_stop: None,
                 error: None,
             });
         }
@@ -197,6 +209,7 @@ pub async fn run(
         usage,
         iterations,
         stop_reason: RunStopReason::MaxIterations,
+        provider_stop: None,
         error: Some(message),
     })
 }

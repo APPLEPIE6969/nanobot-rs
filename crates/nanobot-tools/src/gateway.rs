@@ -453,6 +453,7 @@ async fn run_turn(
                     usage: LlmUsage::default(),
                     iterations: 0,
                     stop_reason: crate::runner::RunStopReason::MaxIterations,
+                    provider_stop: None,
                     error: Some(other.to_string()),
                 },
             })

@@ -549,3 +549,28 @@ overwrite the first turn's abort handle and silently break `/stop` again.
 
 Watch for the same shape elsewhere: a timeout, a retry budget, or a rate limiter
 that defers work all create a window where "accepted" and "handled" come apart.
+
+### A truncated reply is undiagnosable without the provider's stop reason
+
+A live Telegram reply came back cut off mid-sentence -- 1194 characters ending
+"Just let" -- with nothing in the logs and no error. `AgentRunResult` carried only
+`RunStopReason`, which is loop-level (Completed / MalformedToolCalls /
+MaxIterations) and therefore always says `Completed` when there were no tools. The
+provider's own `StopReason` -- EndTurn / ToolUse / MaxTokens / Other -- was
+discarded at the boundary.
+
+Without it there are two indistinguishable causes: the model ran out of token
+budget, where the fix is a larger `max_tokens`; or the stream ended without a
+finish reason, which is a transport problem and needs an adapter fix. Both look
+identical after the fact. `provider_stop` now crosses the boundary, and the loop
+logs a warning when a reply does not end cleanly.
+
+Note what this is not: a 1194-character reply against a 8192-token budget is not a
+token-budget problem. That made `MaxTokens` unlikely and pointed at the stream --
+but "unlikely" is not a diagnosis, and shipping the fix without it would have been
+a guess presented as a cause.
+
+Keep the warning conservative. An over-eager truncation check fires on every
+bulleted list, because a list may legitimately end mid-sentence, and a warning
+that always fires is a warning nobody reads. Check the last non-blank line for a
+list marker or a closing bracket before claiming truncation.
