@@ -574,3 +574,37 @@ Keep the warning conservative. An over-eager truncation check fires on every
 bulleted list, because a list may legitimately end mid-sentence, and a warning
 that always fires is a warning nobody reads. Check the last non-blank line for a
 list marker or a closing bracket before claiming truncation.
+
+### A turn is many provider calls, but the stream buffer was built for one
+
+The live bug: a Telegram reply contained the sentence "The edit was a no-op. Let
+me just run the script with python." six times, once per tool iteration, in a
+single message.
+
+`StreamPublisher` accumulated text for the *whole turn*. But a turn is not one
+provider call -- `runner::run` calls the provider again after every tool result,
+and each of those calls streams its own text into the same sink. The buffer only
+ever grew, so iteration N's text was appended to iteration N-1's, and the partial
+republished the concatenation. With a model that opens every iteration the same
+way, the user watches the model repeat itself once per iteration.
+
+The transcript looked fine, which is what made it confusing: `AgentRunResult.content`
+correctly holds only the *final* `response.text`. Only the streamed partial was wrong.
+
+`EventSink` now has `begin_call()`, defaulting to a no-op, and the runner calls it
+before every provider request. `StreamPublisher` clears its text and its throttle
+timestamp in it.
+
+Three things worth keeping from this:
+
+- Resetting the buffer also resets `last_published`. Otherwise the new attempt
+  waits out the 700 ms throttle and the user stares at the *previous* attempt's
+  text -- the stale output the reset exists to remove.
+- The reset is per call, not per delta. Within one call deltas must still
+  accumulate, or the partial shows only the last fragment. There is a test for
+  each direction; a "fix" that cleared too eagerly would break streaming silently.
+- Sinks that want the old behaviour need no change, which is why the default is a
+  no-op rather than a required method.
+
+Still unexplained and worth not forgetting: the repeated *content* came from the
+model. It was iterating because `edit_file` was a no-op, not because of us.

@@ -109,6 +109,22 @@ impl StreamPublisher {
 }
 
 impl nanobot_provider::EventSink for StreamPublisher {
+    /// A turn is many provider calls, one per tool iteration. The partial shows
+    /// the *current* attempt, not every attempt concatenated.
+    ///
+    /// Without this the user watches the model repeat itself: if each of six
+    /// iterations opens with the same sentence, the streamed message contains
+    /// that sentence six times, because the text buffer only ever grew.
+    ///
+    /// `last_published` is cleared too, so the new attempt's first delta goes
+    /// out immediately. Waiting out the throttle here would leave the user
+    /// staring at the previous attempt's text, which is exactly the stale output
+    /// this reset exists to remove.
+    fn begin_call(&mut self) {
+        self.text.clear();
+        self.last_published = None;
+    }
+
     fn on_event(
         &mut self,
         event: nanobot_provider::StreamEvent,
@@ -134,5 +150,75 @@ impl nanobot_provider::EventSink for StreamPublisher {
         }
         let _ = self.finished;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanobot_provider::{EventSink, StreamEvent};
+
+    fn publisher() -> StreamPublisher {
+        StreamPublisher::new(
+            Arc::new(nanobot_bus::MessageBus::with_limits(16, 64)),
+            "telegram",
+            "1",
+            "s1",
+            nanobot_types::Meta::default(),
+        )
+    }
+
+    fn say(publisher: &mut StreamPublisher, text: &str) {
+        publisher
+            .on_event(StreamEvent::TextDelta(text.to_string()))
+            .expect("sink should not fail");
+    }
+
+    #[test]
+    fn each_provider_call_replaces_the_text_rather_than_appending() {
+        // The live bug. A turn is many provider calls -- one per tool iteration --
+        // and this buffer only ever grew, so a model that opened every iteration
+        // with the same sentence produced that sentence once per iteration inside
+        // one message. Six copies of "The edit was a no-op." reached the user
+        // from a single turn.
+        let mut p = publisher();
+        for _ in 0..6 {
+            p.begin_call();
+            say(&mut p, "The edit was a no-op. Let me just run the script.");
+        }
+        assert_eq!(
+            p.text(),
+            "The edit was a no-op. Let me just run the script.",
+            "the streamed reply repeated once per tool iteration"
+        );
+    }
+
+    #[test]
+    fn deltas_within_one_call_still_accumulate() {
+        // The reset is per call, not per delta. Losing accumulation within a
+        // call would make the partial show only the last fragment.
+        let mut p = publisher();
+        p.begin_call();
+        say(&mut p, "first ");
+        say(&mut p, "second");
+        say(&mut p, " third");
+        assert_eq!(p.text(), "first second third");
+    }
+
+    #[test]
+    fn a_new_call_does_not_wait_out_the_throttle() {
+        // Otherwise the user stares at the previous attempt's text for up to
+        // 700ms after the model has moved on -- the stale output this reset
+        // exists to remove.
+        let mut p = publisher();
+        p.begin_call();
+        say(&mut p, "first attempt");
+        assert!(p.last_published.is_some());
+
+        p.begin_call();
+        assert!(
+            p.last_published.is_none(),
+            "the new attempt would wait out the throttle"
+        );
     }
 }

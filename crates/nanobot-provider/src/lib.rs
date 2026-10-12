@@ -186,6 +186,17 @@ pub enum StreamEvent {
 pub trait EventSink: Send {
     /// Handles one event. Returning `Err` aborts the stream.
     fn on_event(&mut self, event: StreamEvent) -> Result<(), ProviderError>;
+
+    /// Called once before each provider request, not once per turn.
+    ///
+    /// A turn is many provider calls: the runner asks again after every tool
+    /// result. Sinks that publish progressively must therefore reset their
+    /// displayed text here, or the second attempt appends to the first and the
+    /// user watches the same sentence repeat once per iteration.
+    ///
+    /// Defaults to doing nothing, which is right for sinks that only accumulate
+    /// (the transcript wants every call's text) or discard everything.
+    fn begin_call(&mut self) {}
 }
 
 impl EventSink for TextCollector {

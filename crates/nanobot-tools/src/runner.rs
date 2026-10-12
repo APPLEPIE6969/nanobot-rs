@@ -125,6 +125,10 @@ pub async fn run(
             tools: tools.clone(),
             settings: spec.settings.clone(),
         };
+        // Each iteration is a separate provider call, so the sink is told before every
+        // one of them. A sink that publishes progressively needs this to discard
+        // the previous attempt's text rather than append to it.
+        sink.begin_call();
         let response = spec.provider.complete(&request, sink).await?;
         accumulate(&mut usage, &response.usage);
 
