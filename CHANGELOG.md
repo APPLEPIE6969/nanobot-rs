@@ -52,6 +52,62 @@ the fix provably touches the compaction path and nothing else.
 
 fmt, clippy -D warnings, build clean; 533 tests pass.
 
+## 2026-10-12 - Compaction built, and a chunk-seam bug it exposed
+
+Closes the standing limitation: the replay window had no live verification because
+nothing produced a summary to replay. Now it does.
+
+**The checkpoint model was wrong and is replaced.** The previous fix marked a
+`compacted` entry inside the append-only transcript. That cannot work: a
+checkpoint written during compaction lands at the *end* of the file, so "entries
+after the checkpoint" is empty and replay returns the summary with every turn
+since the fold dropped. Checkpoints are now a sidecar recording the transcript
+line index they reach, which makes their position in the file irrelevant. The
+transcript is never rewritten, so a poor summary can be discarded and rebuilt
+from the original entries rather than being permanent.
+
+Line indices rather than timestamps -- two entries written in the same millisecond
+would make a timestamp boundary ambiguous.
+
+**The loop never called `replay` at all.** It read history with `tail`, so a
+correct `replay` was still unused. A test now asserts the summary reaches the
+model, which is the only thing that makes replay matter.
+
+**A chunk-seam bug, found live.** Against a 160 KB session: `skipping an
+unreadable transcript entry ... EOF while parsing a string`, on a file that
+validated line by line. The backwards scan dropped a fragment at every seam
+because it tested `start > 0` where the comment said "first chunk"; a line
+spanning a boundary was yielded as two truncated halves. Invisible below 64 KiB,
+so every fixture missed it.
+
+The first repair was wrong too: probing the seam byte correctly decides where a
+chunk begins and still truncates the line, because neither half is complete.
+Reassembling a contiguous byte range and splitting once fixes it properly.
+
+**The summarisation request was as large as the conversation.** It failed on
+exactly the sessions needing compaction, and silently -- an error and an empty
+completion looked identical from outside. Logging `stop_reason` found it: a
+reasoning model spent its whole 2048-token budget on reasoning and returned
+`MaxTokens` with no text. Raised to 4096.
+
+**A checkpoint nearly claimed coverage it did not have.** With the material
+budgeted, some folded entries are excluded, but the boundary still advanced past
+them -- the prefix-gone-and-replacement-missing failure, reintroduced. Observed as
+`covers_through=45` with a five-entry summary. The boundary now sits at the first
+entry the model actually read.
+
+Compaction shares the turn's sink, folds cumulatively, includes tool traffic, and
+falls back to verbatim turns when the summary call fails -- so a bad call cannot
+permanently degrade a session. The trigger measures the request about to be sent,
+matching upstream, rather than counting turns.
+
+Live: a 41-entry session compacted before send, summarised by the model, and the
+oldest content stayed reachable afterwards.
+
+```
+fmt=0  clippy=0  build=0  543 tests passed
+```
+
 ## 2026-10-11 - Runtime OS detection via os_info, and the credential that beat .env
 
 Asked to match upstream's `platform.system()` rather than settle for

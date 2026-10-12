@@ -460,3 +460,66 @@ Two rules follow:
 Beware checking only the happy path. "Summary present in the window" was easy to
 get right; "summary still present when the window moved past it" was the one
 that mattered, and it needed a transcript 40 entries deep with a window of 5.
+
+### A line straddling a chunk boundary: neither half is the line
+
+The backwards transcript scan read 64 KiB at a time and, at each seam, dropped
+the chunk's first element to discard the fragment of a line that began before
+the window. The comment beside it called that "the first element of the first
+chunk", and the code tested `start > 0` -- which is true for *every* chunk except
+the one reaching offset zero.
+
+That drops the fragment at both ends of the boundary, so a line spanning a seam
+arrives twice: its tail from the newer chunk, its head from the older one. The
+line is yielded as two truncated pieces, and the second fails to parse as JSON.
+
+Invisible until a transcript exceeded 64 KiB. Every fixture was smaller, and a
+real session large enough to need compaction is exactly the one that hit it. The
+symptom was a warning about unreadable entries on a file that validated
+perfectly line by line -- which reads like corruption and sends you looking at
+the writer.
+
+The first fix was worse: probing the byte before the seam to decide whether the
+chunk truly began mid-line. That decides the seam correctly and still mangles the
+line, because *neither* half is complete. There is no fragment to keep. Dropping
+one or the other truncates; there is nothing to fix at the fragment level.
+
+The working shape reassembles a contiguous byte range -- chunks read
+newest-first and prepended -- and splits into lines exactly once, at the end.
+After that there is only one fragment, the one at the buffer's oldest edge, and it
+is discarded whole.
+
+Two lessons. A comment that says "first chunk" while the code says "every chunk"
+is the bug, sitting in the code. And a test fixture small enough to be convenient
+is a fixture that cannot reach the branch you just wrote: size the input past the
+chunk boundary deliberately, or the seam is untested.
+
+### A summarisation call as large as the thing it summarises
+
+Rendering the folded stretch and sending it to the model makes the compaction
+request the same size as the conversation that triggered compaction. It then fails
+on exactly the sessions that needed it, and the fallback keeps the turn working
+while making compaction useless.
+
+Worse, the failure is silent in two distinct ways, and they look identical from
+outside. A rejected request logs nothing because the fallback swallows it. A
+*successful* request that returns no text logs nothing either, because empty text
+was not distinguished from an error. Log both -- `stop_reason` is what identified
+the real cause here: a reasoning model spent its entire 2048-token budget on
+reasoning and returned `MaxTokens` with no text. Raising it to 4096 fixed it, and
+without the log the diagnosis would have been guesswork.
+
+### A checkpoint must not claim coverage it does not have
+
+Budgeting the summarisation material means some folded entries are excluded from
+it. Setting the checkpoint boundary at the fold point anyway skips those entries
+on replay while claiming they were summarised: prefix gone, replacement missing,
+the exact failure compaction exists to prevent. It appeared here immediately
+after the budget was introduced, on a run reporting `covers_through=45` with a
+summary covering five entries.
+
+The boundary must sit at the first entry the model actually saw. A budgeted
+compaction then advances the checkpoint only as far as its material allowed, and
+the remainder replays raw until a later pass picks it up. `covers_through` is an
+index of the first entry *not* covered -- getting that direction backwards costs
+the whole prefix.

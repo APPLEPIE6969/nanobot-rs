@@ -25,10 +25,9 @@ the compile-time `std::env::consts::OS`.
 **Next piece: a minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
 `/history`). `/stop` has no mechanism yet -- the gateway cannot cancel an
 in-flight turn. Then compaction -- both the `/compact` command and the agent
-self-compacting when the request it is about to send does not fit. `GAPS.md` has
-the revised priority, the full inventory, and the design notes for compaction.
-The `since_compaction` replay bug those notes flagged is now fixed, so compaction
-can be built on it directly.
+self-compacting when the request it is about to send does not fit -- the engine
+is done, but `/compact` as a user command is still missing. `GAPS.md` has the
+revised priority and the full inventory.
 
 **Message coalescing:** a burst of messages currently gets one reply each -- 18
 messages produced 18 replies in about a second. A run of messages for one session
@@ -37,13 +36,22 @@ should produce a single answer.
 Phase D gate still open: pairing end to end, and `/start` handling — Telegram
 clients send it automatically and the model currently sees a bare `/start`.
 
-**Compaction is still absent** -- there is no consolidator, no `/compact`, and no
-request-pressure trigger. What exists is the replay window it will sit on, and
-that window had a bug worth clearing first: it excluded the compaction summary
-from replay, and lost it entirely once the summary aged out of the window. Both
-are fixed and both now have tests that fail against the old code. Until the
-consolidator lands, the loop still degrades to a bounded 40-entry window rather
-than summarising.
+**Compaction works, both halves.** `Compactor` folds a transcript into a
+checkpoint; `AgentLoop` triggers it on request pressure, measuring the request it
+is about to send rather than counting turns. Verified live against a 41-entry
+session: `compacted before send folded=40 summarised=true`, model-written summary,
+oldest content still reachable.
+
+The checkpoint is a **sidecar**, not a flagged entry in the transcript. That is
+forced by append-only: a checkpoint written now lands at the end of the file, so
+"entries after the checkpoint" is empty. The sidecar records the transcript line
+index it reaches, and the raw transcript is never rewritten -- a bad summary can
+be discarded and rebuilt.
+
+Known limits: `/compact` as a user command is still absent (the engine works,
+nothing invokes it directly); compaction advances the checkpoint only as far as
+its material budget allowed, so a very large fold takes several passes; and the
+60k-char trigger is a proxy for tokens, not a token count.
 
 ---
 

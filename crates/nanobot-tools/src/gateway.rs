@@ -404,6 +404,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 history_messages: 40,
+                compact_trigger_chars: None,
             },
             dir.to_path_buf(),
         );
@@ -668,6 +669,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 history_messages: 40,
+                compact_trigger_chars: None,
             },
             tmp.0.clone(),
         );

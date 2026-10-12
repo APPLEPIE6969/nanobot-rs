@@ -234,6 +234,7 @@ pub async fn run_once(
             temperature: build_settings(config).temperature,
             max_tokens: build_settings(config).max_tokens,
             history_messages: HISTORY_MESSAGES,
+            compact_trigger_chars: Some(nanobot_tools::agent_loop::COMPACT_TRIGGER_CHARS),
         },
         workspace_root(config),
     );

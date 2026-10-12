@@ -2,6 +2,7 @@
 //! and validation that runs before a tool sees its arguments.
 
 pub mod agent_loop;
+pub mod compaction;
 pub mod filesystem;
 pub mod gateway;
 pub mod markdown;

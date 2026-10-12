@@ -41,6 +41,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             temperature: Some(config.agents.defaults.temperature),
             max_tokens: Some(config.agents.defaults.max_tokens),
             history_messages: nanobot_tools::agent_loop::DEFAULT_HISTORY_MESSAGES,
+            compact_trigger_chars: Some(nanobot_tools::agent_loop::COMPACT_TRIGGER_CHARS),
         },
         workspace_root(&config),
     );

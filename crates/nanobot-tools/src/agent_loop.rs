@@ -14,6 +14,7 @@
 //! type constructible in a test with no transport and no channel, which is what
 //! makes the routing decisions below testable at all. Publishing is the
 //! caller's job and belongs in the composition root.
+use crate::compaction::{CompactionConfig, CompactionReport, Compactor};
 use crate::prompts::{PromptContext, build_system_prompt};
 use crate::registry::ToolRegistry;
 use crate::runner::{self, AgentRunResult, AgentRunSpec, RunStopReason};
@@ -28,6 +29,14 @@ use std::sync::Arc;
 /// Bounded because loading is a full read of the session's tail; a session that
 /// grew without limit would make every turn more expensive than the last.
 pub const DEFAULT_HISTORY_MESSAGES: usize = 40;
+
+/// Characters in a request above which the turn compacts before sending.
+///
+/// Roughly 30k tokens, chosen to sit under the smallest context window the
+/// supported free-tier models advertise rather than to fill the largest. A
+/// trigger that fires too late is the failure mode that matters: the provider
+/// rejects the request, and the user sees an error instead of an answer.
+pub const COMPACT_TRIGGER_CHARS: usize = 60_000;
 
 /// Errors that stop a turn before or after the provider call.
 ///
@@ -52,6 +61,12 @@ pub struct LoopConfig {
     pub temperature: Option<f64>,
     pub max_tokens: Option<u32>,
     pub history_messages: usize,
+    /// Characters in the outgoing request above which compaction runs first.
+    ///
+    /// `None` disables automatic compaction entirely, leaving `/compact` as the
+    /// only trigger. Measured in characters rather than messages because the
+    /// constraint is the model's context window, which is bytes, not turns.
+    pub compact_trigger_chars: Option<usize>,
 }
 
 impl LoopConfig {
@@ -165,16 +180,56 @@ impl AgentLoop {
             return Err(LoopError::NoExistingSession);
         }
 
-        let history = self
-            .store
-            .tail(&key, self.config.history_messages)
-            .unwrap_or_default();
-        // Rebuilt per turn and never persisted. It depends on the model, the
-        // workspace and the channel, so a stored copy would replay a stale prompt
-        // and grow every session file.
+        // `replay`, not `tail`: replay substitutes the checkpoint summary for the
+        // prefix it covers. Calling `tail` here would bypass compaction entirely
+        // and the summary would never reach the model -- the one way a correct
+        // `SessionStore::replay` is still useless.
         let mut messages: Vec<Message> = vec![Message::system(self.system_prompt_for(inbound))];
-        messages.extend(history.iter().map(entry_to_message));
+        messages.extend(
+            self.store
+                .replay(&key, self.config.history_messages)?
+                .iter()
+                .map(entry_to_message),
+        );
         messages.push(Message::user(&inbound.content));
+
+        // Upstream checks the request it is about to send rather than counting
+        // turns: a count guesses at pressure, while the actual request is what
+        // will be rejected. Runs before the prompt is recorded so a compaction
+        // failure cannot cost the question.
+        if let Some(limit) = self.config.compact_trigger_chars {
+            if request_chars(&messages) > limit {
+                match self.compact(&key, sink).await {
+                    Ok(Some(report)) => {
+                        tracing::info!(
+                            session = %key,
+                            folded = report.folded,
+                            summarised = report.summarised,
+                            "compacted before send"
+                        );
+                        // Rebuilt: the fold removed entries this request still
+                        // carries. Sending the pre-compaction copy would waste
+                        // the context the compaction just reclaimed.
+                        messages.clear();
+                        messages.push(Message::system(self.system_prompt_for(inbound)));
+                        messages.extend(
+                            self.store
+                                .replay(&key, self.config.history_messages)?
+                                .iter()
+                                .map(entry_to_message),
+                        );
+                        messages.push(Message::user(&inbound.content));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        // Non-fatal. The turn proceeds with a longer context,
+                        // which may still fit. Failing the turn instead would
+                        // make a compaction problem look like an agent problem.
+                        tracing::warn!(session = %key, %err, "compaction before send failed");
+                    }
+                }
+            }
+        }
         let prompt_count = messages.len();
 
         // Recorded before the run, so a turn that fails still leaves the
@@ -308,13 +363,30 @@ impl AgentLoop {
     ///
     /// A transcript that cannot be written is a lost turn, but failing the whole
     /// command over it would mean the user gets neither answer nor record.
+    /// Folds `key` into a checkpoint, returning what the compaction did.
+    ///
+    /// Compaction shares the turn's sink rather than opening its own: a
+    /// summarisation call streams like any other, and a second sink would split
+    /// the reply across two streams the channel renders as separate messages.
+    pub async fn compact(
+        &self,
+        key: &str,
+        sink: &mut dyn nanobot_provider::EventSink,
+    ) -> std::io::Result<Option<CompactionReport>> {
+        let compactor = Compactor::new(
+            Arc::clone(&self.provider),
+            self.config.model.clone(),
+            CompactionConfig::default(),
+        );
+        compactor.compact(&self.store, key, sink).await
+    }
+
     fn append(&self, key: &str, role: &str, content: &str, tool_call_ids: &[String]) {
         let entry = TranscriptEntry {
             role: role.to_string(),
             content: content.to_string(),
             tool_call_ids: tool_call_ids.to_vec(),
             timestamp: now_millis(),
-            compacted: false,
         };
         if let Err(err) = self.store.append(key, &entry) {
             eprintln!("warning: could not persist session entry: {err}");
@@ -334,6 +406,28 @@ fn entry_to_message(entry: &TranscriptEntry) -> Message {
     nanobot_bus::session_store::entry_to_message(entry)
 }
 
+/// Approximate size of a request, in characters.
+///
+/// A proxy for tokens, and deliberately so: counting real tokens means embedding
+/// a tokenizer per provider family, which is a dependency and a maintenance
+/// burden to guard a heuristic. Chars is monotonic in tokens and within a small
+/// factor, which is all a trigger threshold needs -- the real limit is enforced
+/// by the provider rejecting an oversized request, not by this number.
+fn request_chars(messages: &[Message]) -> usize {
+    messages.iter().map(render_chars).sum()
+}
+
+/// Characters in one message's content blocks.
+fn render_chars(message: &Message) -> usize {
+    message
+        .content
+        .iter()
+        .map(|block| match block {
+            nanobot_types::ContentBlock::Text { text } => text.len(),
+            other => format!("{other:?}").len(),
+        })
+        .sum()
+}
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -372,6 +466,12 @@ mod tests {
     struct Scripted {
         turns: Mutex<Vec<Completion>>,
         seen: Mutex<Vec<Vec<Message>>>,
+        /// Reply for a summarisation request, keyed by the call it came from.
+        ///
+        /// A compaction summary is a model call like any other, so the scripted
+        /// provider has to be able to answer it. Without this a test can only
+        /// exercise the fallback path, which is not the path being verified.
+        summary: Option<String>,
     }
 
     #[async_trait]
@@ -388,6 +488,19 @@ mod tests {
             _sink: &mut dyn EventSink,
         ) -> Result<Completion, nanobot_types::ProviderError> {
             self.seen.lock().unwrap().push(req.messages.clone());
+            // A summarisation request carries no tools and opens with the compaction
+            // instructions. An ordinary turn is answered from the script.
+            if req.tools.is_empty()
+                && req.messages.len() == 2
+                && req.messages.iter().any(|m| {
+                    m.content.iter().any(|b| matches!(b,
+                        nanobot_types::ContentBlock::Text { text } if text.contains("You are compacting")))
+                })
+            {
+                if let Some(summary) = &self.summary {
+                    return Ok(text(summary));
+                }
+            }
             let mut turns = self.turns.lock().unwrap();
             if turns.is_empty() {
                 return Ok(text("done"));
@@ -446,6 +559,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 history_messages: 40,
+                compact_trigger_chars: None,
             },
             dir.to_path_buf(),
         );
@@ -456,6 +570,7 @@ mod tests {
         Scripted {
             turns: Mutex::new(turns),
             seen: Mutex::new(Vec::new()),
+            summary: None,
         }
     }
 
@@ -647,6 +762,7 @@ mod tests {
                 temperature: None,
                 max_tokens: None,
                 history_messages: 40,
+                compact_trigger_chars: None,
             },
             tmp.0.clone(),
         );
@@ -678,5 +794,200 @@ mod tests {
         // Writes must stay out of a parallel batch.
         assert!(!tools.get("write_file").unwrap().concurrency_safe());
         assert!(tools.get("read_file").unwrap().concurrency_safe());
+    }
+
+    /// A provider that answers a summarisation request with a fixed summary and
+    /// an ordinary turn with a fixed reply, recording every request it saw.
+    fn summarising(summary: &'static str) -> Scripted {
+        Scripted {
+            turns: Mutex::new(Vec::new()),
+            seen: Mutex::new(Vec::new()),
+            summary: Some(summary.to_string()),
+        }
+    }
+    /// Text of every message in the request at `turn`, or the most recent request
+    /// when `turn` is past the end.
+    ///
+    /// Compaction makes a provider call of its own ahead of the turn's, so the
+    /// turn under test is not always the first request seen. Reading index 0 here
+    /// silently inspects the summarisation call instead and reports a failure
+    /// that looks like the summary never arrived.
+    fn seen_texts(scripted: &Scripted, turn: usize) -> Vec<String> {
+        let seen = scripted.seen.lock().unwrap();
+        let index = turn.min(seen.len().saturating_sub(1));
+        seen.get(index)
+            .map(|messages| {
+                messages
+                    .iter()
+                    .map(|m| {
+                        m.content
+                            .iter()
+                            .filter_map(|b| match b {
+                                nanobot_types::ContentBlock::Text { text } => Some(text.clone()),
+                                _ => None,
+                            })
+                            .collect::<String>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_compacted_session_replays_the_summary_to_the_model() {
+        // The integration that was never wired. `SessionStore::replay` can be
+        // correct and still be useless if the loop reads history with `tail`
+        // instead -- the summary then never reaches the model, and compaction
+        // silently does nothing.
+        let tmp = temp();
+        let provider = Arc::new(summarising("EARLIER: the user asked about X"));
+        let loop_ = AgentLoop::new(
+            Arc::new(SessionStore::new(&tmp.0)),
+            provider.clone(),
+            Arc::new(ToolRegistry::new()),
+            LoopConfig {
+                model: "m".into(),
+                temperature: None,
+                max_tokens: None,
+                history_messages: 40,
+                compact_trigger_chars: None,
+            },
+            tmp.0.clone(),
+        );
+        let store = SessionStore::new(&tmp.0);
+
+        // Seed history, then compact with an explicit store handle.
+        for i in 0..10 {
+            store
+                .append(
+                    "telegram:1",
+                    &TranscriptEntry {
+                        role: "user".into(),
+                        content: format!("old turn {i}"),
+                        tool_call_ids: vec![],
+                        timestamp: i as i64,
+                    },
+                )
+                .unwrap();
+        }
+        let mut sink = nanobot_provider::NullSink;
+        let report = loop_.compact("telegram:1", &mut sink).await.unwrap();
+        assert!(report.is_some(), "nothing was compacted");
+        assert!(report.unwrap().summarised, "summary came from the fallback");
+
+        // The next turn must open with the summary, not the raw old turns.
+        let mut sink = nanobot_provider::NullSink;
+        loop_
+            .handle(
+                &inbound("telegram", "1", "what did I ask about?"),
+                &mut sink,
+                false,
+            )
+            .await
+            .unwrap();
+
+        // `usize::MAX` selects the most recent request: compaction made a provider call
+        // of its own first, so the turn under test is the last one, not the first.
+        let sent = seen_texts(&provider, usize::MAX);
+        assert!(
+            sent.iter()
+                .any(|t| t.contains("EARLIER: the user asked about X")),
+            "summary never reached the model: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|t| t.contains("old turn 0")),
+            "covered prefix was replayed as well as summarised: {sent:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_pressure_compacts_before_sending() {
+        // Upstream triggers on the request about to be sent, not on a turn count.
+        // A tiny threshold stands in for a full context window.
+        let tmp = temp();
+        let provider = Arc::new(summarising("SUMMARY"));
+        let store = Arc::new(SessionStore::new(&tmp.0));
+        for i in 0..12 {
+            store
+                .append(
+                    "telegram:2",
+                    &TranscriptEntry {
+                        role: "user".into(),
+                        content: format!("a fairly long old turn number {i}"),
+                        tool_call_ids: vec![],
+                        timestamp: i as i64,
+                    },
+                )
+                .unwrap();
+        }
+        let loop_ = AgentLoop::new(
+            store.clone(),
+            provider.clone(),
+            Arc::new(ToolRegistry::new()),
+            LoopConfig {
+                model: "m".into(),
+                temperature: None,
+                max_tokens: None,
+                history_messages: 40,
+                compact_trigger_chars: Some(1),
+            },
+            tmp.0.clone(),
+        );
+
+        let mut sink = nanobot_provider::NullSink;
+        loop_
+            .handle(&inbound("telegram", "2", "hello"), &mut sink, false)
+            .await
+            .unwrap();
+
+        // The checkpoint exists, so compaction ran during the turn.
+        assert!(
+            store.checkpoint("telegram:2").is_some(),
+            "pressure did not trigger compaction"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_below_the_threshold_does_not_compact() {
+        // The control. Without this, a compactor that fires every turn would
+        // pass the pressure test above.
+        let tmp = temp();
+        let provider = Arc::new(summarising("SUMMARY"));
+        let store = Arc::new(SessionStore::new(&tmp.0));
+        store
+            .append(
+                "telegram:3",
+                &TranscriptEntry {
+                    role: "user".into(),
+                    content: "short".into(),
+                    tool_call_ids: vec![],
+                    timestamp: 1,
+                },
+            )
+            .unwrap();
+        let loop_ = AgentLoop::new(
+            store.clone(),
+            provider.clone(),
+            Arc::new(ToolRegistry::new()),
+            LoopConfig {
+                model: "m".into(),
+                temperature: None,
+                max_tokens: None,
+                history_messages: 40,
+                compact_trigger_chars: Some(1_000_000),
+            },
+            tmp.0.clone(),
+        );
+
+        let mut sink = nanobot_provider::NullSink;
+        loop_
+            .handle(&inbound("telegram", "3", "hello"), &mut sink, false)
+            .await
+            .unwrap();
+
+        assert!(
+            store.checkpoint("telegram:3").is_none(),
+            "compacted a request that was nowhere near the limit"
+        );
     }
 }
