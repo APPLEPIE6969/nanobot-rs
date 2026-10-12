@@ -11,6 +11,47 @@ entries carry real dates.
 
 ---
 
+## 2026-10-12 - Fix compaction replay dropping the summary, twice
+
+`SessionStore::since_compaction` returned entries *after* the last checkpoint and
+excluded the checkpoint itself. Compaction was never built, so nothing was broken
+yet -- but the shape was wrong in two ways, and one of them was not written down
+anywhere.
+
+**Failure one: the summary was excluded.** Replay is now `[summary] + [entries
+after it]`. The doc comment already argued that everything at or before the
+checkpoint was folded into the summary, which is exactly the argument that the
+summary has to be replayed. Excluding it left the prefix gone with nothing
+standing in for it -- strictly worse than never compacting at all.
+
+**Failure two: the summary was lost entirely.** `tail(max_messages)` applied the
+bound *before* searching for a checkpoint, so once the summary aged out of the
+window `rposition` returned `None` and raw history came back with the prefix
+silently missing. `None` meaning "no checkpoint" got conflated with "checkpoint
+is further back". This one fires exactly on the long sessions compaction exists
+for, so it would have survived every short test.
+
+The checkpoint is now located anywhere in the transcript. That costs a further
+backwards scan, but a bounded one -- a single entry held at a time -- so RSS is
+unaffected by how far back the summary sits. Only time grows, and time is not the
+constrained resource. The summary takes one slot from the window rather than
+exceeding it: dropping the oldest live entry is the lesser loss, since that is
+already what a bounded window does, whereas a missing summary loses everything.
+
+`read_last_lines` became a callback-based `scan_backwards` so the checkpoint
+search reuses the chunk-seam handling instead of copying it. That logic drops a
+partial line at each chunk boundary and reverses per chunk; a second copy would
+be a second chance to split a line.
+
+The test is the part worth remembering. It asserted `vec!["recent"]` -- summary
+absent -- and was green. It read like careful intent, because that is what the
+comment above it said. Restoring the old function temporarily turns the four new
+tests red, which is the only evidence they are not merely restating the new code.
+The fifth is a control: an uncompacted session replays identically under both, so
+the fix provably touches the compaction path and nothing else.
+
+fmt, clippy -D warnings, build clean; 533 tests pass.
+
 ## 2026-10-11 - Runtime OS detection via os_info, and the credential that beat .env
 
 Asked to match upstream's `platform.system()` rather than settle for

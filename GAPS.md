@@ -248,11 +248,17 @@ pressure, which the automatic path would otherwise never do.
 Recorded from reading the surrounding code, because these are easy to get
 subtly wrong:
 
-- **The summary must be replayed.** `SessionStore::since_compaction` currently
-  returns entries *after* the last checkpoint and **excludes the checkpoint
-  itself**. A summary that is never replayed is worse than no compaction: the
-  prefix is gone *and* the replacement is missing. Replay must be
-  `[checkpoint summary] + [entries after it]`.
+- **The summary must be replayed.** ~~`SessionStore::since_compaction` returns
+  entries *after* the last checkpoint and excludes the checkpoint itself.~~
+  **Fixed** -- replay is now `[checkpoint summary] + [entries after it]`, and the
+  checkpoint is located anywhere in the transcript rather than only inside the
+  window. There were two failure modes, not one: excluding the summary outright,
+  and losing it entirely once it aged out of the replay window. The second is the
+  one that matters, since it triggers exactly on the long sessions compaction
+  exists to serve. The summary now occupies one slot in the window rather than
+  exceeding `max_messages`.
+  - Worth knowing: the test that covered this asserted the broken behaviour, so
+    it passed while the function was wrong. See `TRAPS.md`.
 - **The summary replaces the prefix; it does not append to it.** Everything at
   or before the checkpoint was folded in, so replaying any of it duplicates
   context the model was already given.

@@ -26,9 +26,9 @@ the compile-time `std::env::consts::OS`.
 `/history`). `/stop` has no mechanism yet -- the gateway cannot cancel an
 in-flight turn. Then compaction -- both the `/compact` command and the agent
 self-compacting when the request it is about to send does not fit. `GAPS.md` has
-the revised priority, the full inventory, and the design notes for compaction
-(including a replay bug in `SessionStore::since_compaction` that would drop the
-summary).
+the revised priority, the full inventory, and the design notes for compaction.
+The `since_compaction` replay bug those notes flagged is now fixed, so compaction
+can be built on it directly.
 
 **Message coalescing:** a burst of messages currently gets one reply each -- 18
 messages produced 18 replies in about a second. A run of messages for one session
@@ -37,9 +37,13 @@ should produce a single answer.
 Phase D gate still open: pairing end to end, and `/start` handling — Telegram
 clients send it automatically and the model currently sees a bare `/start`.
 
-Compaction is still absent. The loop degrades to a bounded 40-entry replay
-window rather than breaking, so it does not block the gateway, but a long
-session truncates rather than summarises.
+**Compaction is still absent** -- there is no consolidator, no `/compact`, and no
+request-pressure trigger. What exists is the replay window it will sit on, and
+that window had a bug worth clearing first: it excluded the compaction summary
+from replay, and lost it entirely once the summary aged out of the window. Both
+are fixed and both now have tests that fail against the old code. Until the
+consolidator lands, the loop still degrades to a bounded 40-entry window rather
+than summarising.
 
 ---
 

@@ -132,42 +132,81 @@ impl SessionStore {
         Ok(entries)
     }
 
-    /// Entries recorded after the most recent compaction checkpoint.
+    /// The replay window: the most recent checkpoint, then everything after it.
     ///
     /// Everything at or before the checkpoint was folded into the summary that
-    /// replaces it, so replaying any of it would duplicate context the model has
-    /// already been given. The delta after it is the unprocessed part and must
-    /// survive, or the model loses the turns that happened mid-turn.
+    /// replaces it, so replaying any of it duplicates context the model already
+    /// has. The result is therefore `[summary] + [entries after it]` -- the
+    /// summary is *included*, because dropping it leaves the prefix gone and the
+    /// replacement missing, which is strictly worse than never compacting at
+    /// all.
+    ///
+    /// The checkpoint is located anywhere in the transcript, not only inside the
+    /// window. Bounding the window first and then searching it loses the summary
+    /// exactly when a session is long enough to need one: the checkpoint has
+    /// aged out of the tail, nothing matches, and the raw window comes back
+    /// with the history silently missing. Finding it costs a further backwards
+    /// scan of bounded memory, which is the resource that actually matters here.
+    ///
+    /// The summary occupies one slot in the window rather than sitting on top of
+    /// it, so the total never exceeds `max_messages`. Dropping the oldest live
+    /// entry to make room is the lesser loss: it is already the behaviour of a
+    /// bounded window, whereas a missing summary loses everything.
     pub fn since_compaction(
         &self,
         key: &str,
         max_messages: usize,
     ) -> std::io::Result<Vec<TranscriptEntry>> {
-        let entries = self.tail(key, max_messages)?;
-        let checkpoint = entries.iter().rposition(|entry| entry.compacted);
-        Ok(match checkpoint {
-            Some(index) => entries[index + 1..].to_vec(),
-            None => entries,
-        })
+        if max_messages == 0 {
+            return Ok(Vec::new());
+        }
+        let window = self.tail(key, max_messages)?;
+        if window.is_empty() {
+            return Ok(window);
+        }
+
+        // Common case: the checkpoint is recent enough to be in the window.
+        if let Some(index) = window.iter().rposition(|entry| entry.compacted) {
+            return Ok(window[index..].to_vec());
+        }
+
+        // No checkpoint in the window. Either this session was never compacted,
+        // or its checkpoint is older than the window -- and those need different
+        // answers, so the file has to be asked rather than assumed.
+        let path = self.path_for(key);
+        let Some(summary) = find_last_compacted(&path)? else {
+            return Ok(window);
+        };
+
+        // `max_messages - 1` live entries alongside the summary.
+        let keep = max_messages.saturating_sub(1);
+        let tail = &window[window.len().saturating_sub(keep)..];
+
+        let mut out = Vec::with_capacity(1 + tail.len());
+        out.push(summary);
+        out.extend_from_slice(tail);
+        Ok(out)
     }
 }
 
-/// Reads the last `count` lines of a file by seeking backwards.
+/// Calls `visit` for each non-empty line, newest first, until it returns `false`
+/// or the file is exhausted.
 ///
-/// Returns them newest first, matching how they are found.
-fn read_last_lines(path: &Path, count: usize) -> std::io::Result<Vec<String>> {
+/// The callback shape exists so a scan that must walk further back than the
+/// replay window -- looking for a compaction checkpoint older than the window --
+/// reuses this rather than copying it. The chunk-seam handling below is subtle
+/// enough that a second copy would be a second chance to drop or split a line.
+///
+/// Lines are yielded newest-first because that is the order a backwards seek
+/// produces; reversing is the caller's job when it wants chronological order.
+fn scan_backwards(path: &Path, mut visit: impl FnMut(&str) -> bool) -> std::io::Result<()> {
     const CHUNK: usize = 64 * 1024;
     let file = std::fs::File::open(path)?;
     let mut reader = BufReader::new(file);
     let len = reader.seek(SeekFrom::End(0))?;
-    if len == 0 {
-        return Ok(Vec::new());
-    }
-
-    let mut collected: Vec<String> = Vec::new();
     let mut start = len;
 
-    while start > 0 && collected.len() < count {
+    while start > 0 {
         let take = CHUNK.min(start as usize);
         start -= take as u64;
         reader.seek(SeekFrom::Start(start))?;
@@ -186,7 +225,7 @@ fn read_last_lines(path: &Path, count: usize) -> std::io::Result<Vec<String>> {
 
         // Each chunk is read in file order (oldest to newest within the chunk),
         // and chunks are visited newest region first. Reversing each chunk
-        // before appending therefore leaves `collected` newest-first overall.
+        // before yielding therefore presents newest-first overall.
         //
         // Reversing once at the very end instead would be wrong for any file
         // that fits in a single chunk: that scan yields file order, so the
@@ -196,13 +235,54 @@ fn read_last_lines(path: &Path, count: usize) -> std::io::Result<Vec<String>> {
             if line.is_empty() {
                 continue;
             }
-            collected.push(line.to_string());
-            if collected.len() >= count {
-                break;
+            if !visit(line) {
+                return Ok(());
             }
         }
     }
+    Ok(())
+}
+
+/// Reads the last `count` lines of a file by seeking backwards.
+///
+/// Returns them newest first, matching how they are found.
+fn read_last_lines(path: &Path, count: usize) -> std::io::Result<Vec<String>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut collected: Vec<String> = Vec::new();
+    scan_backwards(path, |line| {
+        collected.push(line.to_string());
+        // Keep going only while there is room for another.
+        collected.len() < count
+    })?;
     Ok(collected)
+}
+
+/// The most recent compaction checkpoint, wherever it sits in the file.
+///
+/// Walks back past the replay window when the checkpoint has aged out of it, so
+/// a long session still replays its summary. Memory stays flat -- the scan
+/// holds one entry at a time and replaces it on finding another -- so the RSS
+/// budget is unaffected by how far back the checkpoint sits. Only the time cost
+/// grows, and time is not the constrained resource here.
+///
+/// A line that fails to parse is skipped rather than treated as corruption, the
+/// same as in [`SessionStore::tail`].
+fn find_last_compacted(path: &Path) -> std::io::Result<Option<TranscriptEntry>> {
+    let mut found: Option<TranscriptEntry> = None;
+    scan_backwards(path, |line| {
+        match serde_json::from_str::<TranscriptEntry>(line) {
+            Ok(entry) if entry.compacted => {
+                found = Some(entry);
+                // Newest-first scan, so the first checkpoint found is the latest.
+                false
+            }
+            _ => true,
+        }
+    })?;
+    Ok(found)
 }
 
 /// Converts a stored entry back into a provider message.
@@ -364,25 +444,120 @@ mod tests {
         assert!(store.tail("k", 0).unwrap().is_empty(), "zero means none");
     }
 
+    /// Builds a compaction checkpoint entry.
+    fn summary(text: &str) -> TranscriptEntry {
+        let mut e = entry("system", text);
+        e.compacted = true;
+        e
+    }
+
     #[test]
-    fn compaction_flag_filters_the_replay_window() {
+    fn replay_includes_the_summary_and_drops_the_folded_prefix() {
         let tmp = Temp::new("compacted");
         let store = SessionStore::new(&tmp.0);
         store.append("k", &entry("user", "old")).unwrap();
-        let mut summarized = entry("system", "summary of old");
-        summarized.compacted = true;
-        store.append("k", &summarized).unwrap();
+        store.append("k", &summary("summary of old")).unwrap();
         store.append("k", &entry("user", "recent")).unwrap();
 
         let all = store.tail("k", 10).unwrap();
         assert_eq!(all.len(), 3);
+
         // `old` was folded into the summary, so replaying it would duplicate
-        // context the model was already given. `recent` is the unprocessed
-        // delta and must survive.
+        // context the model already has. But the summary itself MUST be
+        // replayed: excluding it would leave the prefix gone and nothing
+        // standing in for it, which is worse than never compacting at all.
+        // This assertion previously expected `vec!["recent"]` -- that encoded
+        // the bug as correct and passed.
         let live = store.since_compaction("k", 10).unwrap();
         assert_eq!(
             live.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
-            vec!["recent"]
+            vec!["summary of old", "recent"]
+        );
+    }
+
+    #[test]
+    fn a_summary_older_than_the_window_is_still_replayed() {
+        // The failure mode that bites exactly the long sessions compaction
+        // exists for. Bounding the window first and then searching it finds no
+        // checkpoint at all, and returns raw history with the prefix silently
+        // missing.
+        let tmp = Temp::new("aged-summary");
+        let store = SessionStore::new(&tmp.0);
+        store
+            .append("k", &summary("the whole earlier conversation"))
+            .unwrap();
+        for i in 0..40 {
+            store
+                .append("k", &entry("user", &format!("turn {i}")))
+                .unwrap();
+        }
+
+        // Window of 5 cannot reach a checkpoint 40 entries back.
+        let live = store.since_compaction("k", 5).unwrap();
+        let texts: Vec<&str> = live.iter().map(|e| e.content.as_str()).collect();
+
+        assert_eq!(
+            texts.first(),
+            Some(&"the whole earlier conversation"),
+            "summary missing from replay: {texts:?}"
+        );
+        // Newest live turn survives, so the delta is still there.
+        assert_eq!(texts.last(), Some(&"turn 39"));
+        // The summary costs a slot rather than exceeding the bound.
+        assert_eq!(live.len(), 5, "{texts:?}");
+    }
+
+    #[test]
+    fn an_uncompacted_session_replays_its_window_unchanged() {
+        // The other half of the same branch: no checkpoint anywhere must not be
+        // confused with a checkpoint aged out of the window.
+        let tmp = Temp::new("never-compacted");
+        let store = SessionStore::new(&tmp.0);
+        for i in 0..5 {
+            store
+                .append("k", &entry("user", &format!("turn {i}")))
+                .unwrap();
+        }
+        let live = store.since_compaction("k", 3).unwrap();
+        assert_eq!(
+            live.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
+            vec!["turn 2", "turn 3", "turn 4"]
+        );
+    }
+
+    #[test]
+    fn a_one_slot_window_still_yields_the_summary() {
+        // The degenerate bound. The summary wins the slot, because losing it
+        // costs the entire prefix while losing one turn costs one turn.
+        let tmp = Temp::new("one-slot");
+        let store = SessionStore::new(&tmp.0);
+        store.append("k", &entry("user", "old")).unwrap();
+        store.append("k", &summary("summary of old")).unwrap();
+        store.append("k", &entry("user", "recent")).unwrap();
+
+        let live = store.since_compaction("k", 1).unwrap();
+        assert_eq!(
+            live.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
+            vec!["summary of old"]
+        );
+    }
+
+    #[test]
+    fn the_newest_checkpoint_wins_when_several_exist() {
+        // Summaries are cumulative upstream, so a transcript accumulates them.
+        // Replaying an older checkpoint would resurrect a prefix a later one
+        // already replaced.
+        let tmp = Temp::new("two-checkpoints");
+        let store = SessionStore::new(&tmp.0);
+        store.append("k", &summary("older summary")).unwrap();
+        store.append("k", &entry("user", "between")).unwrap();
+        store.append("k", &summary("newer summary")).unwrap();
+        store.append("k", &entry("user", "recent")).unwrap();
+
+        let live = store.since_compaction("k", 10).unwrap();
+        assert_eq!(
+            live.iter().map(|e| e.content.as_str()).collect::<Vec<_>>(),
+            vec!["newer summary", "recent"]
         );
     }
 

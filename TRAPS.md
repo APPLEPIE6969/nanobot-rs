@@ -424,3 +424,39 @@ file to find the culprit:
     }
 
 Never print the value while diagnosing. Print lengths and an equality flag.
+
+### A passing test can encode the bug it was written to prevent
+
+`SessionStore::since_compaction` excluded the compaction summary from replay.
+The test beside it asserted `vec!["recent"]` -- summary absent -- and read like a
+careful statement of intent, because that *is* what the doc comment above said:
+everything at or before the checkpoint was folded in.
+
+So the test was green, the comment was confident, and both were wrong. Anyone
+building compaction later would have read the green test as the specification.
+
+The tell was not the test but the gap: the behaviour contradicts the purpose of
+the feature. Replay exists to restore context, and this returned context with a
+hole where the summary should have been. "Prefix gone and replacement missing" is
+worse than never compacting at all, which is the opposite of what the function is
+for.
+
+The second failure mode was not recorded anywhere and only surfaced on reading
+the code. Bounding the window first and *then* searching it for a checkpoint
+means a summary older than the window is never found -- no match is not the same
+as no summary, and `rposition` returning `None` silently conflates the two. That
+one fires precisely on the long sessions compaction exists for, so the bug would
+have survived every short test.
+
+Two rules follow:
+
+- When a test passes, confirm it fails against the behaviour being replaced.
+  Temporarily restore the old code and watch it go red. If it stays green, the
+  test is asserting the bug, not the fix.
+- A control case is worth writing: `an_uncompacted_session_replays_its_window_
+  unchanged` passes under both old and new code by design, which is what tells
+  you the fix changed the compaction path and nothing else.
+
+Beware checking only the happy path. "Summary present in the window" was easy to
+get right; "summary still present when the window moved past it" was the one
+that mattered, and it needed a transcript 40 entries deep with a window of 5.
