@@ -11,6 +11,50 @@ than guessed at.
 
 ---
 
+## 12-10-2026 - Message coalescing: a burst gets one reply
+
+18 queued Telegram messages produced 18 replies in about a second, because every
+message became its own turn. Now every message waits out a 400 ms window before
+its turn starts, and the ones that land together are merged into one request.
+
+The window is a real trade and worth stating. The obvious alternative -- start
+the first message immediately, merge only the rest -- costs nothing in latency
+and still takes a burst from 18 replies to 2. This costs a fixed delay on every
+message, including a lone one, to reach 1. 400 ms is short on purpose: a turn
+costs seconds, so it is a small fraction of a reply the user is already waiting
+on, and the user is usually still typing when it elapses.
+
+**A command is never merged in.** `/new` between two questions has to run as its
+own turn, or those questions get answered against a session it just wiped.
+`take_next_message` consumes one run of ordinary messages at a time and stops at
+the first command, so ordering survives a mixed burst.
+
+**Merging is per session and never crosses chats.** The scan stops at the
+boundary between sessions in the shared pending list, because two chats merging
+into one turn would deliver one chat's answer to the other.
+
+**It introduced a way to lose a message, and an existing test caught it.**
+Holding messages until the window closes means a message is now *accepted*
+rather than started, and shutdown between the two dropped it -- the drain found
+an empty task set and the held messages went with it. A Ctrl-C within 400 ms of
+sending lost that message with no reply and no error, leaving a transcript
+ending on a question nobody answered. The drain now bypasses the window and runs
+in rounds, one turn per session, since `running` is keyed by session and a second
+overwrites the first turn's abort handle -- which would silently break `/stop`
+again.
+
+Two timing assertions had to change, and both now test their actual intent
+rather than a magic number: the concurrency test asserts the two turns overlapped
+by bounding against `COALESCE_WINDOW` plus one turn instead of a hard-coded
+550 ms, and the `/stop` test waits past the window before cancelling.
+
+Gateway verified healthy after the change: starts, connects to Telegram, 12.8 MB
+idle against a 40 MB budget.
+
+```
+fmt=0  clippy=0  build=0  558 tests passed
+```
+
 ## 12-10-2026 - Fix compaction replay dropping the summary, twice
 
 `SessionStore::since_compaction` returned entries *after* the last checkpoint and

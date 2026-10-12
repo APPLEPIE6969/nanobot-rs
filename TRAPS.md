@@ -523,3 +523,29 @@ compaction then advances the checkpoint only as far as its material allowed, and
 the remainder replays raw until a later pass picks it up. `covers_through` is an
 index of the first entry *not* covered -- getting that direction backwards costs
 the whole prefix.
+
+### A debounce window turns "accepted" into "maybe lost"
+
+Message coalescing holds every message until its session has been quiet for a
+window. That is a quiet change with a loud failure mode: a message is no longer
+started the instant it arrives, it is *accepted*, and anything that tears the
+loop down between acceptance and start has to decide what happens to it.
+
+It did nothing. Shutdown broke out of the loop and drained the task set, which
+was empty because no turn had started yet, and the held messages went with the
+`pending` vector. A Ctrl-C in the 400 ms after a message arrived lost that
+message completely -- no reply, no error, and a transcript ending on a question
+nobody answered, which replays on the next turn as though the agent ignored it.
+
+An existing test caught this, not by asserting anything about coalescing but
+because its timing assumption stopped holding: it shut down 60 ms after sending,
+which used to be "well into the turn" and is now "still inside the window".
+
+The rule: anything moved out of the hot path becomes the drain's problem. `recv`
+already removed the message from the queue, so from that moment the gateway owes
+the user a reply. The drain now bypasses the window entirely and runs in rounds
+-- one turn per session, since `running` is keyed by session and a second would
+overwrite the first turn's abort handle and silently break `/stop` again.
+
+Watch for the same shape elsewhere: a timeout, a retry budget, or a rate limiter
+that defers work all create a window where "accepted" and "handled" come apart.

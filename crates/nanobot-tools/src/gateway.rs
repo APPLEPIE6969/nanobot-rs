@@ -133,6 +133,10 @@ impl Gateway {
         // Messages held because their session is mid-turn. Bounded by the
         // bus queue depth, which is already bounded.
         let mut pending: Vec<(String, InboundMessage)> = Vec::new();
+        // When each session's batch last received a message. A turn starts once
+        // its window has passed with nothing new, so a burst collapses into one
+        // reply instead of one reply per message.
+        let mut debounce: HashMap<String, std::time::Instant> = HashMap::new();
         let mut tasks = tokio::task::JoinSet::new();
         let bus = self.bus.clone();
 
@@ -190,7 +194,12 @@ impl Gateway {
                         pending.push((key, message));
                         continue;
                     }
-                    start_turn(&key, message, &agent, &bus, unified, &mut running, &mut tasks);
+                    // Not running, but not started either: every message waits
+                    // out the coalescing window so a burst collapses into one
+                    // reply rather than one reply each.
+                    let deadline = std::time::Instant::now() + COALESCE_WINDOW;
+                    pending.push((key.clone(), message));
+                    debounce.insert(key, deadline);
                 }
                 // Wakes periodically so finished turns are reaped. Without this
                 // a completed task is only noticed when the next message
@@ -204,28 +213,126 @@ impl Gateway {
             while let Some(joined) = tasks.try_join_next() {
                 if let Ok(key) = joined {
                     running.remove(&key);
-                    // The session just freed up, so anything held for it can
-                    // start now. FIFO within a session: the order the user
-                    // sent them.
-                    let mut i = 0;
-                    while i < pending.len() {
-                        if pending[i].0 == key {
-                            let (_, held) = pending.remove(i);
-                            start_turn(&key, held, &agent, &bus, unified, &mut running, &mut tasks);
-                        } else {
-                            i += 1;
-                        }
-                    }
+                    // Anything still held for this session now has a free slot.
+                    // Re-arming the window rather than starting immediately gives
+                    // a message that landed while the turn was finishing time to
+                    // join the batch instead of becoming a reply of its own.
+                    debounce.insert(key, std::time::Instant::now() + COALESCE_WINDOW);
+                }
+            }
+
+            // Start every session whose batch has settled and whose slot is free.
+            let now = std::time::Instant::now();
+            let ready: Vec<String> = debounce
+                .iter()
+                .filter(|(key, deadline)| **deadline <= now && !running.contains_key(*key))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in ready {
+                debounce.remove(&key);
+                // One turn at a time per session. `running` is keyed by session,
+                // so starting a second would overwrite the first handle and
+                // leave that turn unstoppable -- which is how `/stop` would
+                // silently stop working.
+                if let Some(message) = take_next_message(&mut pending, &key) {
+                    start_turn(
+                        &key,
+                        message,
+                        &agent,
+                        &bus,
+                        unified,
+                        &mut running,
+                        &mut tasks,
+                    );
                 }
             }
         }
 
         // Drain: every message already accepted gets answered.
-        while let Some(joined) = tasks.join_next().await {
-            let _ = joined;
+        //
+        // Messages still inside their coalescing window have not started a turn yet, and
+        // dropping them loses the user's message silently -- the transcript would end on
+        // a question nobody answered, which replays as though the agent ignored it. So
+        // the window is bypassed here, and the drain runs in rounds: one turn per session
+        // at a time, because `running` is keyed by session and starting a second would
+        // overwrite the first turn's abort handle.
+        while !pending.is_empty() {
+            let mut sessions: Vec<String> = Vec::new();
+            for (key, _) in &pending {
+                if !sessions.iter().any(|seen| seen == key) {
+                    sessions.push(key.clone());
+                }
+            }
+            let mut started = 0usize;
+            for key in sessions {
+                if let Some(message) = take_next_message(&mut pending, &key) {
+                    start_turn(
+                        &key,
+                        message,
+                        &agent,
+                        &bus,
+                        unified,
+                        &mut running,
+                        &mut tasks,
+                    );
+                    started += 1;
+                }
+            }
+            // `take_next_message` always removes at least one entry, so `pending` shrinks
+            // every round. The guard is belt and braces against a spin.
+            if started == 0 {
+                break;
+            }
+            while let Some(joined) = tasks.join_next().await {
+                let _ = joined;
+            }
+            running.clear();
         }
         Ok(())
     }
+}
+
+/// Removes and returns the next message held for `key`.
+///
+/// Consecutive non-command messages are merged into one, so a burst produces a
+/// single reply. A command is returned alone and breaks the batch: `/new`
+/// sitting between two questions has to run as its own turn, or those questions
+/// would be answered against a session it had just wiped.
+///
+/// Order is preserved. A batch is consumed one item at a time so only one turn
+/// runs per session; the remainder is picked up when that turn finishes.
+fn take_next_message(
+    pending: &mut Vec<(String, InboundMessage)>,
+    key: &str,
+) -> Option<InboundMessage> {
+    let first = pending.iter().position(|(held, _)| held == key)?;
+
+    // A command stands alone.
+    if commands::is_command(&pending[first].1.content) {
+        let (_, message) = pending.remove(first);
+        return Some(message);
+    }
+
+    // Otherwise consume the run of ordinary messages that follows, up to the
+    // next command or the next session's message.
+    let mut end = first;
+    while end < pending.len()
+        && pending[end].0 == key
+        && !commands::is_command(&pending[end].1.content)
+    {
+        end += 1;
+    }
+
+    let mut merged = pending[first].1.clone();
+    for (_, next) in pending.drain(first + 1..end) {
+        // Blank-line separated, so two one-line questions stay two lines rather
+        // than running together into a paragraph the model reads as one ask.
+        merged.content.push_str("\n\n");
+        merged.content.push_str(&next.content);
+        merged.media.extend(next.media);
+    }
+    let _ = pending.remove(first);
+    Some(merged)
 }
 
 /// Starts a turn and records its session as busy.
@@ -269,6 +376,19 @@ static STREAM_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Short enough that a session frees up promptly, long enough not to spin. Only
 /// affects how soon a session accepts its next message, never correctness.
 const REAP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// How long a session must be quiet before its batch is answered.
+///
+/// Short on purpose. The obvious alternative -- start the first message
+/// immediately and merge only the rest -- costs nothing in latency and still
+/// collapses a burst from N replies to 2. This costs a fixed delay on *every*
+/// message, including a lone one, to get it to 1.
+///
+/// The trade is worth it because a turn costs seconds: 400 ms is a small
+/// fraction of a reply the user is already waiting on, and the user is often
+/// still typing when it elapses. A longer window would merge more aggressively
+/// and make every single message feel broken.
+const COALESCE_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Runs one turn, converting a failure into something publishable.
 ///
@@ -473,8 +593,10 @@ mod tests {
         sink.enqueue(inbound("telegram", "1", "a long question"))
             .await
             .unwrap();
-        // Let the turn actually start before cancelling it.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // Past the coalescing window, so the turn has genuinely started. Sending
+        // `/stop` earlier is a different case: nothing is running yet, so the
+        // command is answered as "nothing to stop" rather than cancelling.
+        tokio::time::sleep(COALESCE_WINDOW + std::time::Duration::from_millis(200)).await;
         sink.enqueue(inbound("telegram", "1", "/stop"))
             .await
             .unwrap();
@@ -526,6 +648,166 @@ mod tests {
 
         shutdown.shutdown();
         worker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_messages_produces_one_reply() {
+        // The bug this exists for: 18 queued Telegram messages produced 18
+        // replies in about a second, because every message became its own turn.
+        let tmp = temp();
+        let (agent, _) = agent(&tmp.0, 0);
+        let gateway = Gateway::new(MessageBus::with_limits(64, 600));
+        let sink = gateway.sink();
+        let mut rx = gateway.outbound().subscribe_outbound();
+        let shutdown = gateway.shutdown_handle();
+        let worker = tokio::spawn(gateway.run(agent, false));
+
+        for i in 0..18 {
+            sink.enqueue(inbound("telegram", "1", &format!("question {i}")))
+                .await
+                .unwrap();
+        }
+
+        let reply = next_outbound(&mut rx).await;
+        // One turn means the model saw all eighteen in one request.
+        for i in 0..18 {
+            assert!(
+                reply.content.contains(&format!("question {i}")),
+                "message {i} was dropped by coalescing: {}",
+                reply.content
+            );
+        }
+
+        // And only one. Anything further means the batch did not merge.
+        let extra = tokio::time::timeout(std::time::Duration::from_millis(800), rx.recv()).await;
+        assert!(
+            extra.is_err(),
+            "a burst produced a second reply: {:?}",
+            extra.ok().map(|r| r.map(|m| m.content))
+        );
+
+        shutdown.shutdown();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[tokio::test]
+    async fn a_command_in_a_burst_is_not_merged_into_the_reply() {
+        // `/new` between two questions has to run as its own turn. Merged in,
+        // the questions would be answered against a session it had just wiped.
+        let tmp = temp();
+        let (agent, _) = agent(&tmp.0, 0);
+        let gateway = Gateway::new(MessageBus::with_limits(64, 600));
+        let sink = gateway.sink();
+        let mut rx = gateway.outbound().subscribe_outbound();
+        let shutdown = gateway.shutdown_handle();
+        let worker = tokio::spawn(gateway.run(agent, false));
+
+        sink.enqueue(inbound("telegram", "1", "first question"))
+            .await
+            .unwrap();
+        sink.enqueue(inbound("telegram", "1", "/new"))
+            .await
+            .unwrap();
+        sink.enqueue(inbound("telegram", "1", "second question"))
+            .await
+            .unwrap();
+
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            let Ok(received) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await
+            else {
+                break;
+            };
+            replies.push(received.unwrap().content);
+        }
+
+        assert!(
+            replies.iter().any(|r| r.contains("Session reset")),
+            "the command never ran on its own: {replies:?}"
+        );
+        assert!(
+            !replies.iter().any(|r| r.contains("/new")),
+            "a command was merged into a model turn: {replies:?}"
+        );
+
+        shutdown.shutdown();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[tokio::test]
+    async fn messages_from_different_sessions_are_never_merged() {
+        // The merge is per session. Two chats coalescing into one turn would
+        // deliver one chat's answer to the other.
+        let tmp = temp();
+        let (agent, _) = agent(&tmp.0, 0);
+        let gateway = Gateway::new(MessageBus::with_limits(64, 600));
+        let sink = gateway.sink();
+        let mut rx = gateway.outbound().subscribe_outbound();
+        let shutdown = gateway.shutdown_handle();
+        let worker = tokio::spawn(gateway.run(agent, false));
+
+        sink.enqueue(inbound("telegram", "1", "chat one"))
+            .await
+            .unwrap();
+        sink.enqueue(inbound("telegram", "2", "chat two"))
+            .await
+            .unwrap();
+
+        let first = next_outbound(&mut rx).await;
+        let second = next_outbound(&mut rx).await;
+        assert_ne!(first.chat_id, second.chat_id, "the two chats merged");
+
+        shutdown.shutdown();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[test]
+    fn a_batch_keeps_its_order_and_joins_with_a_blank_line() {
+        let mut pending: Vec<(String, InboundMessage)> = vec![
+            ("k".into(), inbound("telegram", "1", "first")),
+            ("k".into(), inbound("telegram", "1", "second")),
+            ("k".into(), inbound("telegram", "1", "third")),
+        ];
+        let merged = take_next_message(&mut pending, "k").unwrap();
+        // Blank-line separated, so two one-line questions stay two lines rather
+        // than running together into one paragraph.
+        assert_eq!(merged.content, "first\n\nsecond\n\nthird");
+        assert!(pending.is_empty(), "the batch was not fully consumed");
+    }
+
+    #[test]
+    fn a_command_breaks_a_batch_and_leaves_the_rest_held() {
+        let mut pending: Vec<(String, InboundMessage)> = vec![
+            ("k".into(), inbound("telegram", "1", "before")),
+            ("k".into(), inbound("telegram", "1", "/new")),
+            ("k".into(), inbound("telegram", "1", "after")),
+        ];
+        let first = take_next_message(&mut pending, "k").unwrap();
+        assert_eq!(first.content, "before", "a command was merged in");
+
+        let command = take_next_message(&mut pending, "k").unwrap();
+        assert_eq!(command.content, "/new");
+
+        let last = take_next_message(&mut pending, "k").unwrap();
+        assert_eq!(last.content, "after");
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn another_sessions_message_is_never_swallowed() {
+        // `pending` is shared across sessions, so the scan must stop at the
+        // boundary rather than merging across it.
+        let mut pending: Vec<(String, InboundMessage)> = vec![
+            ("a".into(), inbound("telegram", "1", "chat a")),
+            ("b".into(), inbound("telegram", "2", "chat b")),
+            ("a".into(), inbound("telegram", "1", "chat a again")),
+        ];
+        let merged = take_next_message(&mut pending, "a").unwrap();
+        assert_eq!(merged.content, "chat a");
+        assert_eq!(pending.len(), 2, "a session's message was consumed");
+        assert!(take_next_message(&mut pending, "a").is_some());
+        assert_eq!(pending.len(), 1);
     }
 
     #[tokio::test]
@@ -593,9 +875,14 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(one.chat_id != two.chat_id, "expected two distinct chats");
+        // Overlap is the property under test, not raw speed. Both turns wait out
+        // the same coalescing window and then run concurrently, so the total is
+        // one window plus one turn. Run sequentially it would be a window plus
+        // two turns, which the bound below excludes.
+        let budget = COALESCE_WINDOW + std::time::Duration::from_millis(450);
         assert!(
-            elapsed < std::time::Duration::from_millis(550),
-            "two 300ms turns took {elapsed:?}; they did not overlap"
+            elapsed < budget,
+            "two 300ms turns took {elapsed:?}, budget {budget:?}; they did not overlap"
         );
 
         shutdown.shutdown();

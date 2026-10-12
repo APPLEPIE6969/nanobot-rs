@@ -22,11 +22,20 @@ reaching the model rather than sitting in a file. Platform detection is a real
 runtime query via `os_info`, matching upstream's `platform.system()` instead of
 the compile-time `std::env::consts::OS`.
 
-**Next piece: message coalescing.** A burst of messages currently gets one reply
-each -- 18 messages produced 18 replies in about a second. A run of messages for
-one session should produce a single answer. Then Phase D's remaining items:
-pairing end to end, and `/start` handling, which Telegram sends automatically and
-the model currently sees as a bare `/start`.
+**Message coalescing works.** A burst no longer gets one reply per message:
+messages wait out a 400 ms window and the ones that land together are merged into
+one request. Commands are never merged in -- `/new` between two questions runs as
+its own turn -- and merging never crosses sessions.
+
+Verified by a test that drives the real `Gateway::run` over the real bus with 18
+messages and asserts one reply containing all of them, plus unit tests on the
+merge itself. **Not verified against Telegram with a real burst**, since sending
+Telegram messages needs the user's client; the gateway was confirmed healthy and
+connected instead.
+
+Next: Phase D's remaining items — pairing end to end, and `/start` handling,
+which Telegram sends automatically and the model currently sees as a bare
+`/start`.
 
 Phase D gate still open: pairing end to end, and `/start` handling — Telegram
 clients send it automatically and the model currently sees a bare `/start`.
@@ -111,8 +120,9 @@ Live slash commands, release binary:
              untouched and the memory survived
 ```
 
-`nanobot gateway` starts headless with no TTY, holds **12.7 MB** (budget: under
-40 MB idle), and stops on Ctrl-C after draining in-flight turns.
+`nanobot gateway` starts headless with no TTY, holds **12.8 MB** (budget: under
+40 MB idle), and stops on Ctrl-C after draining in-flight turns. Re-measured
+after coalescing was added.
 
 Live against Telegram (bot `@nanobot_rust_bot`, allow-listed to one account):
 

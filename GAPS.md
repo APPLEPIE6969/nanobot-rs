@@ -86,9 +86,8 @@ restore-workspace`.
 ## Not started at all
 
 - **Compaction** — the single most impactful missing piece. `SessionStore` is
-  shaped for it (`since_compaction`, the `compacted` flag) but the
-  checkpoint/commit/replay protocol is absent.
-- **Message coalescing** — a burst of N messages yields N replies.
+  shaped for it, but the checkpoint/replay protocol now exists as a sidecar.
+- ~~**Message coalescing**~~ — **done**. A burst yields one reply.
 - **Pairing** — `pairing/store.py` plus per-channel pairing flows.
 - **Security policy** — `security/` has `workspace_access.py`,
   `workspace_policy.py` and `network.py` (748 lines). This is SSRF and
@@ -308,7 +307,8 @@ outrank it for *observable* behaviour:
    `/history`). Without it a user who knows nanobot types `/new` and gets prose.
 3. ~~**Compaction**~~ -- **done**, both halves. The checkpoint is a sidecar rather
    than an in-band flag, because append-only cannot hold a mid-file checkpoint.
-4. **Message coalescing**, which is small and already understood.
+4. ~~**Message coalescing**~~ -- **done**. A 400 ms window, merged per session,
+   never across a command or a chat boundary.
 5. Skills, pairing, cron, triggers, security policy, the API server.
 
 Skills deliberately sit below the system prompt: they are prompt content, and
