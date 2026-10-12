@@ -1,17 +1,17 @@
 # Changelog
 
-Newest first. `STATUS.md` says where things stand; `TRAPS.md` says why.
+Newest first, dated `DD-MM-YYYY`. `STATUS.md` says where things stand; `TRAPS.md`
+says why.
 
 Format: what changed, and what it means. Not a restatement of the diff.
 
-Note: every heading below this one reads `???????` instead of a date. That damage
-predates this entry and was left alone rather than guessed at -- the real dates
-are recoverable from `git log`, but a guess is worse than a visible blank. New
-entries carry real dates.
+The earlier entries read `???????`, and a few carried a commit hash or a tag
+where the date belonged. Those are dates now, recovered from `git log` rather
+than guessed at.
 
 ---
 
-## 2026-10-12 - Fix compaction replay dropping the summary, twice
+## 12-10-2026 - Fix compaction replay dropping the summary, twice
 
 `SessionStore::since_compaction` returned entries *after* the last checkpoint and
 excluded the checkpoint itself. Compaction was never built, so nothing was broken
@@ -52,7 +52,7 @@ the fix provably touches the compaction path and nothing else.
 
 fmt, clippy -D warnings, build clean; 533 tests pass.
 
-## 2026-10-12 - Slash commands: /help /status /new /history /compact /stop
+## 12-10-2026 - Slash commands: /help /status /new /history /compact /stop
 
 Closes the last gap in the documented priority list. Commands are handled inside
 the agent loop, so Telegram, `agent -m`, and any future channel get the same set
@@ -100,7 +100,7 @@ a short session without touching the transcript.
 fmt=0  clippy=0  build=0  552 tests passed
 ```
 
-## 2026-10-12 - Compaction built, and a chunk-seam bug it exposed
+## 12-10-2026 - Compaction built, and a chunk-seam bug it exposed
 
 Closes the standing limitation: the replay window had no live verification because
 nothing produced a summary to replay. Now it does.
@@ -156,7 +156,7 @@ oldest content stayed reachable afterwards.
 fmt=0  clippy=0  build=0  543 tests passed
 ```
 
-## 2026-10-11 - Runtime OS detection via os_info, and the credential that beat .env
+## 11-10-2026 - Runtime OS detection via os_info, and the credential that beat .env
 
 Asked to match upstream's `platform.system()` rather than settle for
 `std::env::consts::OS`. It now matches.
@@ -194,148 +194,7 @@ never values.
 
 fmt, clippy -D warnings, build clean; 529 tests pass.
 
-## ??????? - Record Phase C progress in PLAN.md and add the PLAN.md rule
-
-`PLAN.md` still read "plan approved, ready to execute" after Phase B shipped.
-Adds `§0 Progress` separating done / verified-live / not-started / not-verified,
-carries forward the registry-count and upstream-compaction findings, and adds the
-CLAUDE.md rule that keeps it current.
-
-## ??????? - Workspace write tools and an append-only session store
-
-`write_file` and `edit_file` in their own module and their own risk review;
-`edit_file` refuses an ambiguous match and names the count. `SessionStore`
-appends JSONL and reads a bounded tail backwards in chunks.
-
-Two bugs found writing it: the backwards scan reversed the final result instead of
-each chunk (wrong for any single-chunk file), and `since_compaction` filtered out
-the checkpoint itself, dropping the unprocessed mid-turn delta.
-
-RSS unmeasured — `agent -m` exits before the sampler can read it.
-
-## ??????? - Real tools wired into the live path
-
-Every tool was a test stub and `agent -m` called `provider.complete` directly, so
-the whole tool path was unit-tested against mocks and never ran end to end. Adding
-`read_file`/`list_dir` and routing the CLI through the runner immediately exposed
-two provider bugs no fixture could have: tool results serialized with no
-`tool_call_id`, and tool result content dropped by the text-only flattener. Also
-fixed an empty `workspace` resolving against the process CWD.
-
-First live multi-tool turns: `4711`, and `4711,2024` batched.
-
-## ??????? - Agent runner iteration loop
-
-Re-derived from the architecture doc rather than ported from the 460-line
-upstream `_run_core`. The path worth care is the exhausted budget: a turn that
-ends in tool calls has produced no answer, so it makes one final tools-free
-request, and reports failure if that also fails rather than returning an empty
-string that looks like success.
-
-## ??????? - Tool trait, registry, batch executor
-
-`read_only` defaults to `false` so a tool that never mentions the flags cannot be
-batched. Batching merges only adjacent safe calls; an unsafe call is a barrier.
-Results return in call order because the transcript binds each to its
-`tool_call_id`, so batches partition indices rather than names. Tool results
-capped at 16k characters with a visible marker.
-
-## ??????? - Bedrock streams through ConverseStream
-
-`supports_streaming()` true; buffered kept as a fallback for 404 only, because
-that means the feature is absent rather than the request refused. Shared signing
-between both routes.
-
-## ??????? - AWS event-stream parser
-
-Binary `vnd.amazon.eventstream` decoder with botocore frame goldens, 11/11. Not
-yet reachable from `complete()` - see 5a4e9fc.
-
-## ??????? - Count SigV4 parity cases instead of stopping at the first mismatch
-
-A test that stops at the first mismatch cannot say how much is covered. Now
-reports 42/42.
-
-## ??????? - Verify SigV4 against botocore, and fix the bug it found
-
-Canonical path and query were joined on one line. Real SigV4 is two lines, so
-every signed AWS request was wrong. Found only by diffing against botocore.
-
-## ??????? - Phase C groundwork: cast_params and schema validation
-
-Ported from Python's `tools/schema.py` with goldens generated from upstream rather
-than hand-written. The goldens caught three wrong assumptions: `"5.7"` stays a
-string, floats are not coerced to integers, and dict stringification uses Python
-repr.
-
-## ??????? - Phase B complete: request-body parity with upstream Python
-
-## ??????? - Capture upstream request bodies and close the parity gaps found
-
-## ??????? - Bedrock adapter and the Phase B contract fixture harness
-
-## ??????? - Responses API and Azure OpenAI adapters
-
-## ??????? - Initial commit: Phases A and B
-
-Types, config, bus, provider framework, CLI.
----
-
-## ??????? - Persist one-shot turns to a session transcript
-
-`SessionStore` was tested but nothing in the product called it. `agent -m` now
-resolves the config path, replays up to 40 past entries, and appends both the
-prompt and the reply to `<sessions>/cli%3Aoneshot.jsonl`.
-
-The prompt is recorded before the run, so a turn that fails still leaves the
-question on disk. Losing the question while keeping the answer is worse than the
-reverse.
-
-Verified live, two separate processes:
-
-```
-agent -m "Reply with exactly: TURN-ONE"                       TURN-ONE
-agent -m "In my first message I asked you to reply with ..."   TURN-ONE
-```
-
-This closes the last "not started" item that was purely mechanical. `AgentLoop`
-is still the next structural piece; this only makes the store reachable.
-
-Two bugs caught by running it rather than by tests:
-
-- The assistant entry was appended in the buffered branch only. `agent -m`
-  defaults to streaming, so the transcript recorded questions and no answers --
-  a conversation replaying as questions with no replies.
-- Collapsing an absent `--config` to an empty `Path` broke default config
-  resolution entirely: every run failed with "no config file found". The empty
-  path is not a synonym for the default path.
-
-Known wart: a failed turn leaves an orphan user entry with no assistant reply,
-which replays as a question with no answer. Deliberate for the prompt side,
-unaddressed for the reply.
----
-
-## 65cbefc - Add AgentLoop and route the CLI through it
-
-The channel-facing half of a turn: resolve session, load history, run,
-persist, produce reply. Routing is explicit -- an override beats the derived
-key, `require_existing_session` is checked before loading, each turn gets
-its own stream id. The loop returns the reply rather than publishing, which
-keeps it constructible with no transport.
-
-One real bug: a turn can end with nothing to say three ways, and the third
--- finalization succeeding with no text -- recorded nothing at all, leaving
-the transcript ending on an unanswered question. A reason is now
-synthesised and carried in the outbound message.
-
-The CLI stopped duplicating the loop. It had two copies that had drifted:
-only the buffered branch persisted the reply.
-
-Verified live across two processes, both answering LOOP-OK.
-
----
-
-## GATEWAY - Add the gateway composition root and the CLI command
+## 11-10-2026 - Add the gateway composition root and the CLI command
 
 Long-lived and headless. Owns the bus and the loop, and pumps messages
 between them until Ctrl-C. One turn per session at a time, many sessions
@@ -368,7 +227,7 @@ exited zero without processing anything.
 
 ---
 
-## TELEGRAM - Telegram channel over long polling
+## 11-10-2026 - Telegram channel over long polling
 
 Long polling, not a webhook: a webhook needs a public HTTPS URL and a
 certificate, which a desktop or home network does not have. The token is
@@ -390,7 +249,7 @@ conversation has been treated as exposed and not used.
 
 ---
 
-## STREAMING - Route a Telegram reply through the provider stream
+## 11-10-2026 - Route a Telegram reply through the provider stream
 
 The gateway passed a `NullSink` to the agent, so every delta was discarded
 regardless of whether the provider streamed. Streaming did nothing at the
@@ -427,7 +286,7 @@ model it was set for.
 
 ---
 
-## TELEGRAM-MD - Render model markdown in Telegram replies
+## 11-10-2026 - Render model markdown in Telegram replies
 
 Model output rendered literally: `**bold**` and `# Heading` arrived as
 themselves, and a completed reply posted a second message instead of editing
@@ -460,7 +319,7 @@ Not verified: streaming partials have still not been seen mid-reply, and the
 
 ---
 
-## TELEGRAM-RICH - Native tables via sendRichMessage
+## 11-10-2026 - Native tables via sendRichMessage
 
 A reply containing a GFM pipe table now goes out as a rich message, which
 Telegram renders as a bordered, striped block. Raw model markdown passes
@@ -489,3 +348,144 @@ field, which would allow rich-plus-streaming together, and whether
 here.
 
 Verified live: streaming partials render and revise in place as one message.
+## 10-10-2026 - Record Phase C progress in PLAN.md and add the PLAN.md rule
+
+`PLAN.md` still read "plan approved, ready to execute" after Phase B shipped.
+Adds `§0 Progress` separating done / verified-live / not-started / not-verified,
+carries forward the registry-count and upstream-compaction findings, and adds the
+CLAUDE.md rule that keeps it current.
+
+## 10-10-2026 - Workspace write tools and an append-only session store
+
+`write_file` and `edit_file` in their own module and their own risk review;
+`edit_file` refuses an ambiguous match and names the count. `SessionStore`
+appends JSONL and reads a bounded tail backwards in chunks.
+
+Two bugs found writing it: the backwards scan reversed the final result instead of
+each chunk (wrong for any single-chunk file), and `since_compaction` filtered out
+the checkpoint itself, dropping the unprocessed mid-turn delta.
+
+RSS unmeasured — `agent -m` exits before the sampler can read it.
+
+## 10-10-2026 - Real tools wired into the live path
+
+Every tool was a test stub and `agent -m` called `provider.complete` directly, so
+the whole tool path was unit-tested against mocks and never ran end to end. Adding
+`read_file`/`list_dir` and routing the CLI through the runner immediately exposed
+two provider bugs no fixture could have: tool results serialized with no
+`tool_call_id`, and tool result content dropped by the text-only flattener. Also
+fixed an empty `workspace` resolving against the process CWD.
+
+First live multi-tool turns: `4711`, and `4711,2024` batched.
+
+## 10-10-2026 - Agent runner iteration loop
+
+Re-derived from the architecture doc rather than ported from the 460-line
+upstream `_run_core`. The path worth care is the exhausted budget: a turn that
+ends in tool calls has produced no answer, so it makes one final tools-free
+request, and reports failure if that also fails rather than returning an empty
+string that looks like success.
+
+## 10-10-2026 - Tool trait, registry, batch executor
+
+`read_only` defaults to `false` so a tool that never mentions the flags cannot be
+batched. Batching merges only adjacent safe calls; an unsafe call is a barrier.
+Results return in call order because the transcript binds each to its
+`tool_call_id`, so batches partition indices rather than names. Tool results
+capped at 16k characters with a visible marker.
+
+## 10-10-2026 - Bedrock streams through ConverseStream
+
+`supports_streaming()` true; buffered kept as a fallback for 404 only, because
+that means the feature is absent rather than the request refused. Shared signing
+between both routes.
+
+## 10-10-2026 - AWS event-stream parser
+
+Binary `vnd.amazon.eventstream` decoder with botocore frame goldens, 11/11. Not
+yet reachable from `complete()` - see 5a4e9fc.
+
+## 10-10-2026 - Count SigV4 parity cases instead of stopping at the first mismatch
+
+A test that stops at the first mismatch cannot say how much is covered. Now
+reports 42/42.
+
+## 10-10-2026 - Verify SigV4 against botocore, and fix the bug it found
+
+Canonical path and query were joined on one line. Real SigV4 is two lines, so
+every signed AWS request was wrong. Found only by diffing against botocore.
+
+## 10-10-2026 - Phase C groundwork: cast_params and schema validation
+
+Ported from Python's `tools/schema.py` with goldens generated from upstream rather
+than hand-written. The goldens caught three wrong assumptions: `"5.7"` stays a
+string, floats are not coerced to integers, and dict stringification uses Python
+repr.
+
+## 10-10-2026 - Phase B complete: request-body parity with upstream Python
+
+## 10-10-2026 - Capture upstream request bodies and close the parity gaps found
+
+## 10-10-2026 - Persist one-shot turns to a session transcript
+
+`SessionStore` was tested but nothing in the product called it. `agent -m` now
+resolves the config path, replays up to 40 past entries, and appends both the
+prompt and the reply to `<sessions>/cli%3Aoneshot.jsonl`.
+
+The prompt is recorded before the run, so a turn that fails still leaves the
+question on disk. Losing the question while keeping the answer is worse than the
+reverse.
+
+Verified live, two separate processes:
+
+```
+agent -m "Reply with exactly: TURN-ONE"                       TURN-ONE
+agent -m "In my first message I asked you to reply with ..."   TURN-ONE
+```
+
+This closes the last "not started" item that was purely mechanical. `AgentLoop`
+is still the next structural piece; this only makes the store reachable.
+
+Two bugs caught by running it rather than by tests:
+
+- The assistant entry was appended in the buffered branch only. `agent -m`
+  defaults to streaming, so the transcript recorded questions and no answers --
+  a conversation replaying as questions with no replies.
+- Collapsing an absent `--config` to an empty `Path` broke default config
+  resolution entirely: every run failed with "no config file found". The empty
+  path is not a synonym for the default path.
+
+Known wart: a failed turn leaves an orphan user entry with no assistant reply,
+which replays as a question with no answer. Deliberate for the prompt side,
+unaddressed for the reply.
+---
+
+## 10-10-2026 - Add AgentLoop and route the CLI through it
+
+The channel-facing half of a turn: resolve session, load history, run,
+persist, produce reply. Routing is explicit -- an override beats the derived
+key, `require_existing_session` is checked before loading, each turn gets
+its own stream id. The loop returns the reply rather than publishing, which
+keeps it constructible with no transport.
+
+One real bug: a turn can end with nothing to say three ways, and the third
+-- finalization succeeding with no text -- recorded nothing at all, leaving
+the transcript ending on an unanswered question. A reason is now
+synthesised and carried in the outbound message.
+
+The CLI stopped duplicating the loop. It had two copies that had drifted:
+only the buffered branch persisted the reply.
+
+Verified live across two processes, both answering LOOP-OK.
+
+---
+
+## 09-10-2026 - Bedrock adapter and the Phase B contract fixture harness
+
+## 09-10-2026 - Responses API and Azure OpenAI adapters
+
+## 09-10-2026 - Initial commit: Phases A and B
+
+Types, config, bus, provider framework, CLI.
+---
+

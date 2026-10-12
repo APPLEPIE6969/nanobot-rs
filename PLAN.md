@@ -131,7 +131,7 @@ Build-time footprint of the toolchain itself is not part of this budget; only th
 
 ## 3. Upstream analysis
 
-HKUDS/nanobot v0.3.5 (MIT, Python ≥3.11, ~46k LOC excl. WebUI/TUI). Launched 2026-02-02. Architecture: `Channel → MessageBus → AgentLoop (channel-facing turn) → AgentRunner (model/tool loop) → Provider/Tools`.
+HKUDS/nanobot v0.3.5 (MIT, Python ≥3.11, ~46k LOC excl. WebUI/TUI). Launched 02-02-2026. Architecture: `Channel → MessageBus → AgentLoop (channel-facing turn) → AgentRunner (model/tool loop) → Provider/Tools`.
 
 The `AgentLoop`/`AgentRunner` split is the single most valuable boundary and must be preserved. `agent/loop.py` is a 114 KB monolith — **we do not port it.** We re-derive from documented responsibilities.
 
@@ -310,7 +310,7 @@ Re-derive `AgentLoop` and `AgentRunner` from their documented responsibilities i
 
 `https://models.dev/api.json` is a live, community-maintained catalog covering
 ~100 providers with per-model context limits, `tool_call` / `reasoning` /
-`attachment` flags, modalities, and cost. Verified 2026-10-08: NVIDIA 106 models,
+`attachment` flags, modalities, and cost. Verified 08-10-2026: NVIDIA 106 models,
 OpenRouter 390, Anthropic 17. It also carries each provider's canonical base
 URL, npm package, and environment variable name.
 

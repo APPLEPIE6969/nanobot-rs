@@ -1,7 +1,7 @@
 # Gap analysis vs upstream `HKUDS/nanobot` v0.3.5
 
 Derived from reading the upstream package layout and file sizes, not from
-guessing. Recorded `2026-10-11`, against commit `18408f1`.
+guessing. Recorded `11-10-2026`, against commit `18408f1`.
 
 This is the honest picture of what this port is and is not. It exists so the
 next session does not have to rediscover the shape of the remaining work, and
