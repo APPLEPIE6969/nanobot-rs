@@ -1,0 +1,164 @@
+# nanobot-rs
+
+A low-memory Rust port of [HKUDS/nanobot](https://github.com/HKUDS/nanobot) v0.3.5 —
+a personal AI assistant you talk to over Telegram.
+
+It is not a rewrite with different design goals. The point is **behavioural
+compatibility**: the same tools, the same config schema, the same on-disk formats,
+the same error strings, so a conversation that works upstream works here. Where
+upstream's behaviour is deliberate, this follows it rather than improving on it —
+and where this diverges, it says so and says why.
+
+**This is an early port, not a finished one.** [`GAPS.md`](GAPS.md) is an honest
+inventory of what is missing — roughly 5 of 28 tools, 1 of 17 channels, no skills,
+no Dream/memory subsystem. Read it before relying on this for anything.
+
+---
+
+## Why Rust
+
+The upstream Python process is tens of thousands of lines and a resident set to
+match. This one holds **under 15 MB idle** (measured: ~13 MB) and ships as a
+single binary with no language runtime to install.
+
+```
+nanobot gateway started (model apodex/apodex-1.1-mini:free)
+```
+
+The budget is enforced, not aspirational: transcripts are read backwards in chunks
+and never held whole, a bounded replay window is built without loading the
+conversation, and the compaction checkpoint is a sidecar rather than a rewrite of
+history. That constraint shaped the design in ways [`TRAPS.md`](TRAPS.md) records
+in detail.
+
+---
+
+## Install
+
+Needs a Rust toolchain (2024 edition, 1.85+).
+
+```bash
+git clone https://github.com/APPLEPIE6969/nanobot-rs
+cd nanobot-rust
+cargo build --release
+```
+
+The binary lands at `target/release/nanobot`.
+
+## Configure
+
+Copy the example and fill in one provider key. `.env` is gitignored; the example is
+not.
+
+```bash
+cp .env.example .env
+```
+
+```dotenv
+OPENROUTER_API_KEY=sk-or-v1-...
+NVIDIA_API_KEY=nvapi-...
+TELEGRAM_BOT_TOKEN=...
+TELEGRAM_ACCOUNT_ID=...      # allow-list; the bot ignores everyone else
+```
+
+Credentials are referenced from `config.json` as `${VAR}` and are never written
+there. An unset or unresolvable reference is **rejected rather than sent to a
+provider as a literal credential**, so a typo fails loudly instead of returning an
+opaque 401.
+
+> A variable already exported in the real environment always beats `.env`. That is
+> intentional — it is how you do a one-off override — but it means a stale
+> machine-level key silently wins over the file. See `TRAPS.md`.
+
+Point it at a model:
+
+```json
+{
+  "agents": { "defaults": { "model": "apodex/apodex-1.1-mini:free", "provider": "openrouter" } },
+  "providers": {
+    "openrouter": { "apiKey": "${OPENROUTER_API_KEY}", "apiBase": "https://openrouter.ai/api/v1" }
+  },
+  "channels": { "telegram": { "enabled": true } }
+}
+```
+
+The config is read from `~/.nanobot/config.json` (`%USERPROFILE%\.nanobot\` on
+Windows), or from `-c <path>`.
+
+## Run
+
+```bash
+nanobot agent -m "what's in this directory?"   # one turn, prints the reply
+nanobot gateway                                # long-lived, listens on Telegram
+nanobot status                                 # provider, model and channel state
+```
+
+The gateway is headless — no TTY, safe under a service manager — and stops on
+Ctrl-C after draining in-flight turns.
+
+---
+
+## Using it
+
+Talk to it like a person. It streams replies as they are written and revises them
+in place, so it feels like typing rather than waiting.
+
+```
+Commands:
+/help       this list
+/status     model, workspace and session state
+/new        discard this session and start over
+/history    recent turns in this session
+/compact    fold this session into a summary
+/stop       cancel the turn in progress
+```
+
+Anything that is not a command goes to the agent. An unrecognised slash-word falls
+through to the model too, because `/usr/bin/env is on the path` is a legitimate
+question and should not be unaskable.
+
+### Context
+
+Sessions live on disk as append-only JSONL and are replayed into each turn. Long
+sessions **compact**: the agent folds the older stretch into a summary and keeps
+the recent turns, so a conversation that has run for hours still fits. Compaction
+is triggered by measuring the request it is about to send, not by counting
+messages.
+
+Bursts are coalesced. Send five messages at once and you get one reply that
+addresses all of them, not five replies.
+
+---
+
+## What works
+
+- **Providers** — OpenAI-compatible (OpenRouter, DeepSeek, Groq, Gemini-compat,
+  Azure), native Anthropic Messages, OpenAI Responses, and Bedrock Converse with a
+  hand-rolled SigV4 signer. Request bodies are checked for parity against captures
+  from the Python implementation.
+- **Telegram** — long polling, streaming partials, HTML markdown with native tables,
+  forum topics, and an account allow-list.
+- **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, with adjacent-call
+  batching and schema validation matching upstream's `cast_params`.
+- **Memory** — session transcripts, and compaction into checkpoints.
+
+## What does not
+
+[`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
+tools, all channels but Telegram, no skills, no Dream, no cron, no pairing, no web
+UI.
+
+---
+
+## Licence
+
+MIT — see [`LICENSE`](LICENSE).
+
+This is an independent implementation. It is not affiliated with or endorsed by
+HKUDS. It reimplements HKUDS/nanobot (MIT, © 2025-present Xubin Ren and the
+nanobot contributors) as a behavioural specification, and consulted
+[open-vibe/nanobot-rs](https://github.com/open-vibe/nanobot-rs) (MIT) as a
+reference implementation. Provenance, including what was measured and what a
+comparison could not settle, is in [`NOTICE.md`](NOTICE.md).
+
+[`CHANGELOG.md`](CHANGELOG.md) records what changed and why, newest first.

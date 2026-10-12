@@ -1,5 +1,11 @@
-# Local agent instructions — personal, not shared with the repo.
+# Local working documents - not shared with the public repo.
+#   CLAUDE.md  : agent instructions.
+#   STATUS.md  : where the port stands right now.
+#   PLAN.md    : the plan and its phase gates.
+# GAPS.md and TRAPS.md ARE shipped - they are useful to a reader.
 /CLAUDE.md
+/STATUS.md
+/PLAN.md
 
 # Rust build output
 /target/

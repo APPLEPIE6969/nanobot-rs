@@ -316,7 +316,10 @@ building them first means building them twice.
 
 ---## Reading order for the next session
 
-1. `STATUS.md` — current state and what is verified.
-2. This file — the remaining surface.
-3. `TRAPS.md` — the bugs that cost time, and why the obvious fix is wrong.
-4. `PLAN.md` — phase gates and constraints.
+1. This file — the remaining surface, and the closest thing to a completeness
+   statement. `TRAPS.md` is the second half: the bugs that cost time, and why the
+   obvious fix was wrong.
+
+`STATUS.md` and `PLAN.md` carry the same information more precisely — what is
+verified right now, and the phase gates — but they are working documents kept out
+of this repository.

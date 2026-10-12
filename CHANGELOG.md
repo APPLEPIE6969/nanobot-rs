@@ -1,9 +1,14 @@
 # Changelog
 
-Newest first, dated `DD-MM-YYYY`. `STATUS.md` says where things stand; `TRAPS.md`
-says why.
+Newest first, dated `DD-MM-YYYY`. `GAPS.md` says what is still missing;
+`TRAPS.md` says why the obvious fix was wrong.
 
 Format: what changed, and what it means. Not a restatement of the diff.
+
+Some entries mention `PLAN.md` and `STATUS.md`. Those are working documents, kept
+out of this repository, so the references are historical rather than clickable.
+The claims they record are what actually happened, so they have been left as
+written rather than rewritten to hide the fact that the documents are not here.
 
 The earlier entries read `???????`, and a few carried a commit hash or a tag
 where the date belonged. Those are dates now, recovered from `git log` rather
@@ -211,7 +216,7 @@ that matter, let the rest fall through to `linux`, since the prompt needs the
 family -- "Alpine" implies a package manager the model cannot verify.
 
 Verified live, not just by unit test. Asked the agent to state its platform and
-workspace; it answered `windows, C:\Users\jimjo\.nanobot/workspace`. Correct
+workspace; it answered `windows, <user home>/.nanobot/workspace`. Correct
 under a Linux-emulated deployment too, which is the whole reason this was worth
 a dependency.
 

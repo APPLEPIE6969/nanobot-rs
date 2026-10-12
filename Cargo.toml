@@ -14,8 +14,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-authors = ["nanobot-rs contributors"]
-repository = "https://github.com/your-org/nanobot-rs"
+authors = ["APPLEPIE6969"]
+repository = "https://github.com/APPLEPIE6969/nanobot-rs"
 
 [workspace.dependencies]
 # Internal

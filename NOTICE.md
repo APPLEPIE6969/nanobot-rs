@@ -31,9 +31,14 @@ observable contracts:
 - License: MIT
 - Copyright (c) 2026 open-vibe contributors
 
-**Consulted as a reference implementation.** `PLAN.md` §4 records the assessment
-made while this workspace was set up, and §4.1 rated open-vibe's channel
-implementations as worth taking rather than rewriting.
+**Consulted as a reference implementation.** When this workspace was set up,
+open-vibe's channel implementations were assessed as worth taking rather than
+rewriting, and open-vibe's `Tool` trait was **deliberately rejected**: it lacks
+`cast_params` and the `read_only` / `concurrency_safe` / `exclusive` markers, and
+its validator ignores `additionalProperties`, union types, `nullable`, and
+`minItems`/`maxItems`. `Tool` and the schema validation here are ported from
+nanobot's `tools/base.py` instead. Both of those claims were checked against
+open-vibe's source when this notice was written.
 
 **No file in this repository is a copy of an open-vibe file.** An earlier version
 of this notice asserted a file-by-file derivation map naming crates that do not
@@ -77,6 +82,6 @@ not to leave a file map that has never been true.
 ## Vendored dependencies
 
 None. No `[patch.crates-io]` entries and no vendored third-party source are present
-in this repository. (`PLAN.md` §4.2 anticipated vendoring
-`lark-websocket-protobuf` for Feishu, which was inherited from open-vibe's needs.
-There is no Feishu channel here, and nothing is vendored.)
+in this repository. Vendoring `lark-websocket-protobuf` was at one point
+anticipated for a Feishu channel, following open-vibe's need for it. There is no
+Feishu channel here, and nothing is vendored.
