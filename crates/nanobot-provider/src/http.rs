@@ -157,6 +157,23 @@ pub fn apply_auth(
     Ok(builder)
 }
 
+/// Reads `Retry-After` from a response, in seconds.
+///
+/// Must be called *before* the body is consumed -- `Response::text` takes the
+/// response by value, and the headers go with it. Forgetting that reads as
+/// "the provider never sent a header", which is exactly the kind of thing that
+/// sends you looking for a server-side bug.
+///
+/// Only the delta-seconds form is parsed. The header also permits an HTTP date,
+/// and a chat client gains nothing from parsing it: an absent value falls back
+/// to a local backoff, which is no worse than sending nothing at all.
+pub fn retry_after_secs(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.trim().parse::<u64>().ok())
+}
+
 /// Extracts an error message from a non-2xx body.
 ///
 /// Tries the OpenAI-compatible `error.message` shape first, then falls back to a

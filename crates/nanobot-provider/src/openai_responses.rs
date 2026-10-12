@@ -236,12 +236,15 @@ impl Provider for OpenAiResponsesProvider {
         let response = request.send().await.map_err(classify_send_error)?;
         let status = response.status();
         if !status.is_success() {
+            // Before the body: `text()` consumes the response, headers included.
+            let retry_after = crate::http::retry_after_secs(response.headers());
             let text = response.text().await.unwrap_or_default();
             let (message, body) = error_message(status.as_u16(), &text);
             return Err(ProviderError::Http {
                 status: status.as_u16(),
                 message,
                 body,
+                retry_after_secs: retry_after,
             });
         }
 
@@ -512,6 +515,8 @@ fn apply_event(
                 status: 500,
                 message: message.to_string(),
                 body: Some(event.clone()),
+                // An error event on a 200 response carries no headers.
+                retry_after_secs: None,
             });
         }
         // An error can also arrive as a top-level event on a 200 response.
@@ -524,6 +529,8 @@ fn apply_event(
                 status: 500,
                 message: message.to_string(),
                 body: Some(event.clone()),
+                // An error event on a 200 response carries no headers.
+                retry_after_secs: None,
             });
         }
         _ => {}

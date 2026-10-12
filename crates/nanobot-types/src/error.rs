@@ -23,6 +23,15 @@ pub enum ProviderError {
         message: String,
         /// Raw response body, for provider-specific error parsing.
         body: Option<Value>,
+        /// Seconds from the `Retry-After` header, when the provider sent one.
+        ///
+        /// Carried rather than re-derived because a rate limit is the one
+        /// failure where the provider states exactly how long to wait, and
+        /// guessing instead is both slower and less polite than the service
+        /// asked to be. Seconds only: the header also permits an HTTP date, and
+        /// parsing that is not worth it for a chat client -- an absent value
+        /// falls back to a local backoff, which is no worse than today.
+        retry_after_secs: Option<u64>,
     },
     /// Transport-level failure (DNS, TLS, connection reset).
     #[error("provider transport error: {0}")]
@@ -42,6 +51,25 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// Whether this is a rate limit the caller should wait out rather than give up on.
+    ///
+    /// 429 is the contract. 503 counts because a rate-limited gateway often
+    /// reports it as unavailable instead, and the two need the same response --
+    /// waiting a moment -- just for different reasons.
+    pub fn is_rate_limited(&self) -> bool {
+        matches!(self, Self::Http { status, .. } if *status == 429 || *status == 503)
+    }
+
+    /// How long the provider asked us to wait, if it said.
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::Http {
+                retry_after_secs, ..
+            } => *retry_after_secs,
+            _ => None,
+        }
+    }
+
     /// Whether falling back to a different model is likely to help.
     ///
     /// Rate limits and 5xx are transient and provider-specific, so a different
@@ -206,7 +234,8 @@ mod tests {
             ProviderError::Http {
                 status: 429,
                 message: "slow down".into(),
-                body: None
+                body: None,
+                retry_after_secs: None
             }
             .is_fallback_worthy()
         );
@@ -214,10 +243,39 @@ mod tests {
             ProviderError::Http {
                 status: 503,
                 message: "unavailable".into(),
-                body: None
+                body: None,
+                retry_after_secs: None
             }
             .is_fallback_worthy()
         );
+    }
+
+    #[test]
+    fn a_rate_limit_is_distinguished_from_an_ordinary_failure() {
+        // The retry path keys off this, so it must not fire on errors that would
+        // fail identically on a retry -- waiting those out only wastes the user
+        // another minute.
+        let limited = ProviderError::Http {
+            status: 429,
+            message: "slow down".into(),
+            body: None,
+            retry_after_secs: Some(12),
+        };
+        assert!(limited.is_rate_limited());
+        assert_eq!(limited.retry_after_secs(), Some(12));
+
+        let bad_request = ProviderError::Http {
+            status: 400,
+            message: "malformed".into(),
+            body: None,
+            retry_after_secs: None,
+        };
+        assert!(!bad_request.is_rate_limited());
+        assert_eq!(bad_request.retry_after_secs(), None);
+
+        // Transport failures are worth retrying but are not rate limits; they
+        // must not pick up a wait the provider never asked for.
+        assert!(!ProviderError::Transport("reset".into()).is_rate_limited());
     }
 
     #[test]
@@ -226,7 +284,8 @@ mod tests {
             !ProviderError::Http {
                 status: 401,
                 message: "bad key".into(),
-                body: None
+                body: None,
+                retry_after_secs: None
             }
             .is_fallback_worthy()
         );
@@ -234,7 +293,8 @@ mod tests {
             !ProviderError::Http {
                 status: 400,
                 message: "bad request".into(),
-                body: None
+                body: None,
+                retry_after_secs: None
             }
             .is_fallback_worthy()
         );

@@ -210,12 +210,15 @@ impl Provider for AnthropicProvider {
         let response = request.send().await.map_err(map_send_error)?;
         let status = response.status();
         if !status.is_success() {
+            // Before the body: `text()` consumes the response, headers included.
+            let retry_after = crate::http::retry_after_secs(response.headers());
             let text = response.text().await.unwrap_or_default();
             let (message, parsed) = crate::http::error_message(status.as_u16(), &text);
             return Err(ProviderError::Http {
                 status: status.as_u16(),
                 message,
                 body: parsed,
+                retry_after_secs: retry_after,
             });
         }
 
@@ -469,6 +472,8 @@ fn apply_event(
                 .and_then(Value::as_str)
                 .unwrap_or("provider reported an error mid-stream");
             return Err(ProviderError::Http {
+                // A mid-stream error frame carries no response headers.
+                retry_after_secs: None,
                 status: 500,
                 message: message.to_string(),
                 body: Some(event.clone()),

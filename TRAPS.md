@@ -608,3 +608,34 @@ Three things worth keeping from this:
 
 Still unexplained and worth not forgetting: the repeated *content* came from the
 model. It was iterating because `edit_file` was a no-op, not because of us.
+
+### Retry-After dies with the response body
+
+A 429 from a free-tier limit arrived as `provider returned HTTP 429: Rate limit
+exceeded: free-models-per-min.` and the user was told "I could not answer that",
+when the turn would have succeeded seconds later.
+
+Retrying needs to know how long to wait, and the provider says exactly that -- in
+a *header*. `ProviderError::Http` carried only the parsed body, so that
+information was dropped at the point it was created.
+
+The non-obvious part is ordering: `retry_after_secs(headers)` must be read before
+`response.text()`, because `text()` takes the response by value and the headers go
+with it. Getting that wrong is silent -- the function returns `None`, the caller
+falls back to a local backoff, nothing looks wrong, and the header appears to
+have "never been sent".
+
+Only the delta-seconds form is parsed. The header also permits an HTTP date, and
+a chat client gains nothing from it: an absent value falls back to a local
+backoff, which is no worse than sending nothing.
+
+Retry lives in the runner, not the adapter, for two reasons. Every adapter would
+otherwise need its own copy -- and there are four, plus Bedrock, plus Anthropic.
+And the runner owns the sink, so it can call `begin_call()` before each attempt
+and clear anything a failed attempt already streamed. A retry that leaves the
+previous attempt's half-answer on screen is worse than no retry.
+
+Bounded at three attempts. Unbounded retries against a hard limit is worse than
+an error: the turn never completes and the user waits forever for a reply that is
+not coming. Three covers a per-second limit; a per-minute one is better solved by
+slowing the client down than by waiting it out.

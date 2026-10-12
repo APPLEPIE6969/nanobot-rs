@@ -433,6 +433,9 @@ fn in_stream_error(event: &str) -> Option<ProviderError> {
         status,
         message: message.to_string(),
         body: Some(value),
+        // A mid-stream error frame carries no response headers; there is
+        // nothing to read a Retry-After from.
+        retry_after_secs: None,
     })
 }
 
@@ -462,12 +465,17 @@ impl Provider for OpenAiCompatProvider {
 
         let status = response.status();
         if !status.is_success() {
+            // Read before the body: `text()` consumes the response, headers
+            // included, and a rate limit that carried a Retry-After is the one
+            // case where losing the header means guessing.
+            let retry_after = crate::http::retry_after_secs(response.headers());
             let body = response.text().await.unwrap_or_default();
             let (message, parsed) = error_message(status.as_u16(), &body);
             return Err(ProviderError::Http {
                 status: status.as_u16(),
                 message,
                 body: parsed,
+                retry_after_secs: retry_after,
             });
         }
 

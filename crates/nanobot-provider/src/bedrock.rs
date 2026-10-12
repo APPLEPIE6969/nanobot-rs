@@ -308,6 +308,7 @@ impl BedrockProvider {
         }
         let (message, body) = error_message(status.as_u16(), text);
         Err(ProviderError::Http {
+            retry_after_secs: None,
             status: status.as_u16(),
             message,
             body,
@@ -423,7 +424,11 @@ impl Provider for BedrockProvider {
         // 403 from a bad signature must not be retried into looking like a
         // different failure.
         match self.converse_stream(&model_id, req, sink).await {
-            Err(ProviderError::Http { status: 404, .. }) => {
+            Err(ProviderError::Http {
+                retry_after_secs: None,
+                status: 404,
+                ..
+            }) => {
                 tracing::debug!(
                     model = %model_id,
                     "deployment does not expose ConverseStream; using the buffered call"

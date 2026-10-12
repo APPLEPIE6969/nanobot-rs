@@ -107,6 +107,60 @@ pub struct AgentRunResult {
     pub error: Option<String>,
 }
 
+/// Runs one provider call, waiting out a rate limit.
+///
+/// A 429 is not a failure to report, it is an instruction to wait. Reporting it
+/// immediately hands the user an error for something that resolves on its own a
+/// few seconds later -- and against a per-minute free-tier limit it is the
+/// *normal* response to a busy client, not an exception.
+///
+/// Bounded, because unbounded retries against a hard rate limit is a worse
+/// failure than an error: the turn never completes and the user waits forever
+/// for a reply that is not coming. Three attempts covers a per-second limit
+/// comfortably; a per-minute one is better solved by slowing the client down
+/// than by waiting it out.
+///
+/// `Retry-After` wins over the local backoff when the provider sends one. It
+/// knows the actual window; we would only be guessing.
+async fn complete_with_backoff(
+    provider: &dyn nanobot_provider::Provider,
+    request: &CompletionRequest,
+    sink: &mut dyn nanobot_provider::EventSink,
+) -> Result<nanobot_provider::Completion, nanobot_types::ProviderError> {
+    const MAX_ATTEMPTS: u32 = 3;
+    const BASE_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    let mut attempt: u32 = 0;
+    loop {
+        // Also clears anything a failed attempt already streamed, so a retry
+        // does not leave the user's message showing text that was never
+        // delivered.
+        sink.begin_call();
+        let outcome = provider.complete(request, sink).await;
+        let err = match outcome {
+            Ok(completion) => return Ok(completion),
+            Err(err) => err,
+        };
+
+        attempt += 1;
+        if !err.is_rate_limited() || attempt >= MAX_ATTEMPTS {
+            return Err(err);
+        }
+
+        let wait = match err.retry_after_secs() {
+            Some(seconds) => std::time::Duration::from_secs(seconds.clamp(1, 60)),
+            None => BASE_DELAY * 2u32.pow(attempt - 1),
+        };
+        tracing::warn!(
+            attempt,
+            wait_secs = wait.as_secs_f64(),
+            retry_after = err.retry_after_secs(),
+            "rate limited; waiting before retrying"
+        );
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// Runs one turn.
 pub async fn run(
     spec: &AgentRunSpec<'_>,
@@ -128,8 +182,7 @@ pub async fn run(
         // Each iteration is a separate provider call, so the sink is told before every
         // one of them. A sink that publishes progressively needs this to discard
         // the previous attempt's text rather than append to it.
-        sink.begin_call();
-        let response = spec.provider.complete(&request, sink).await?;
+        let response = complete_with_backoff(spec.provider, &request, sink).await?;
         accumulate(&mut usage, &response.usage);
 
         // The assistant turn is appended before the tool calls are examined, so
@@ -387,6 +440,154 @@ mod tests {
         }
     }
 
+    /// A provider that rate-limits `failures` times, then answers.
+    #[derive(Debug)]
+    struct Limited {
+        remaining: Mutex<usize>,
+        calls: Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl nanobot_provider::Provider for Limited {
+        fn id(&self) -> &str {
+            "limited"
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn complete(
+            &self,
+            _req: &CompletionRequest,
+            _sink: &mut dyn nanobot_provider::EventSink,
+        ) -> Result<Completion, nanobot_types::ProviderError> {
+            *self.calls.lock().unwrap() += 1;
+            let mut remaining = self.remaining.lock().unwrap();
+            if *remaining > 0 {
+                *remaining -= 1;
+                return Err(nanobot_types::ProviderError::Http {
+                    status: 429,
+                    message: "Rate limit exceeded: free-models-per-min.".into(),
+                    body: None,
+                    retry_after_secs: None,
+                });
+            }
+            Ok(completion("answered after waiting", vec![]))
+        }
+    }
+
+    /// Counts `begin_call`, so the test can prove every attempt re-primed it.
+    #[derive(Debug, Default)]
+    struct CountingSink(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl nanobot_provider::EventSink for CountingSink {
+        fn begin_call(&mut self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn on_event(
+            &mut self,
+            _event: nanobot_provider::StreamEvent,
+        ) -> Result<(), nanobot_types::ProviderError> {
+            Ok(())
+        }
+    }
+
+    fn limited_spec<'a>(
+        provider: &'a dyn nanobot_provider::Provider,
+        tools: &'a ToolRegistry,
+    ) -> AgentRunSpec<'a> {
+        AgentRunSpec {
+            messages: vec![nanobot_types::Message::user("hello")],
+            tools,
+            provider,
+            model: "m".into(),
+            settings: Default::default(),
+            max_iterations: 1,
+            concurrent_tools: false,
+            finalize_on_max_iterations: false,
+            max_iterations_message: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_is_waited_out_rather_than_reported() {
+        // The live failure: a 429 from a free-tier per-minute limit surfaced as
+        // "I could not answer that" while the turn would have succeeded seconds
+        // later. A rate limit is an instruction to wait, not a failure to report.
+        let provider = Limited {
+            remaining: Mutex::new(2),
+            calls: Mutex::new(0),
+        };
+        let tools = registry(true);
+        let spec = limited_spec(&provider, &tools);
+        let mut sink = CountingSink::default();
+
+        let result = run(&spec, &mut sink).await.expect("should retry");
+        assert_eq!(result.content, "answered after waiting");
+        assert_eq!(*provider.calls.lock().unwrap(), 3);
+        // Every attempt re-primed the sink, so a retry cannot leave the user
+        // looking at text from an attempt that was never delivered.
+        assert_eq!(sink.0.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn retries_are_bounded() {
+        // Unbounded retries against a hard limit is worse than an error: the turn
+        // never completes and the user waits forever for a reply that is not
+        // coming. Real clock, so this takes a few seconds by design.
+        let provider = Limited {
+            remaining: Mutex::new(usize::MAX),
+            calls: Mutex::new(0),
+        };
+        let tools = registry(true);
+        let spec = limited_spec(&provider, &tools);
+        let mut sink = nanobot_provider::NullSink;
+
+        run(&spec, &mut sink).await.expect_err("must give up");
+        assert_eq!(*provider.calls.lock().unwrap(), 3, "retries were unbounded");
+    }
+
+    #[tokio::test]
+    async fn an_ordinary_failure_is_not_retried() {
+        // Waiting out a 400 wastes the user another minute on an error that
+        // would fail identically on a retry.
+        #[derive(Debug)]
+        struct BadRequest;
+
+        #[async_trait]
+        impl nanobot_provider::Provider for BadRequest {
+            fn id(&self) -> &str {
+                "bad"
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            async fn complete(
+                &self,
+                _req: &CompletionRequest,
+                _sink: &mut dyn nanobot_provider::EventSink,
+            ) -> Result<Completion, nanobot_types::ProviderError> {
+                Err(nanobot_types::ProviderError::Http {
+                    status: 400,
+                    message: "malformed".into(),
+                    body: None,
+                    retry_after_secs: None,
+                })
+            }
+        }
+
+        let provider = BadRequest;
+        let tools = registry(true);
+        let spec = limited_spec(&provider, &tools);
+        let mut sink = CountingSink::default();
+
+        run(&spec, &mut sink).await.expect_err("must not retry");
+        assert_eq!(
+            sink.0.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "a 400 was retried"
+        );
+    }
+
     #[tokio::test]
     async fn a_turn_with_no_tool_calls_ends_immediately() {
         let provider = scripted(vec![completion("hello", vec![])]);
@@ -555,6 +756,7 @@ mod tests {
                     return Ok(completion("", vec![tool_call("t1", "echo")]));
                 }
                 Err(nanobot_types::ProviderError::Http {
+                    retry_after_secs: None,
                     status: 500,
                     message: "boom".into(),
                     body: None,
