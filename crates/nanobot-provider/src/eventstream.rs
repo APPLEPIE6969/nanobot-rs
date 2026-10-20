@@ -446,4 +446,88 @@ mod tests {
         assert!(frames[0].is_err());
         assert_eq!(frames[1].as_ref().unwrap().event_type, "messageStop");
     }
+    #[test]
+    fn every_frame_error_says_what_went_wrong() {
+        // These messages end up in a log the operator reads when a provider
+        // misbehaves. "an error occurred" tells them nothing.
+        let truncated = FrameError::Truncated { have: 10, need: 40 };
+        let text = truncated.to_string();
+        assert!(text.contains("truncated"), "{text}");
+        assert!(text.contains("10"), "{text}");
+        assert!(text.contains("40"), "{text}");
+
+        let checksum = FrameError::ChecksumMismatch { frame: 3 };
+        let text = checksum.to_string();
+        assert!(text.contains("CRC"), "{text}");
+        assert!(text.contains('3'), "{text}");
+
+        let malformed = FrameError::Malformed {
+            frame: 2,
+            reason: "header block could not be parsed",
+        };
+        let text = malformed.to_string();
+        assert!(text.contains("malformed"), "{text}");
+        assert!(text.contains("header block"), "{text}");
+
+        let not_json = FrameError::PayloadNotJson { frame: 7 };
+        let text = not_json.to_string();
+        assert!(text.contains("not JSON"), "{text}");
+        assert!(text.contains('7'), "{text}");
+    }
+
+    #[test]
+    fn a_header_block_with_an_unknown_value_type_is_rejected() {
+        // Type 7 is the only one this format uses. Others are skipped rather
+        // than mis-parsed, which means the frame cannot be trusted.
+        let mut bytes = Vec::new();
+        bytes.push(11); // name length
+        bytes.extend_from_slice(b":event-type");
+        bytes.push(9); // not 7
+        bytes.extend_from_slice(&[0, 1]);
+        bytes.push(b'x');
+        assert!(decode_headers(&bytes).is_none());
+    }
+
+    #[test]
+    fn a_header_block_with_no_event_type_is_rejected() {
+        let mut bytes = Vec::new();
+        bytes.push(9); // name length
+        bytes.extend_from_slice(b":other");
+        bytes.push(7);
+        bytes.extend_from_slice(&[0, 1]);
+        bytes.push(b'x');
+        assert!(decode_headers(&bytes).is_none());
+    }
+
+    #[test]
+    fn a_header_block_that_runs_out_is_rejected() {
+        // A truncated name must not read out of bounds.
+        assert!(decode_headers(&[5, b':']).is_none());
+        assert!(decode_headers(&[]).is_none());
+    }
+
+    #[test]
+    fn a_frame_with_a_corrupt_header_block_is_reported_as_malformed() {
+        // The decoder must not silently skip it: dropping the remainder looks
+        // exactly like the model finishing early.
+        let mut decoder = EventStreamDecoder::new();
+        // A valid prelude and length, but the header block is nonsense.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&20u32.to_be_bytes());
+        bytes.extend_from_slice(&4u32.to_be_bytes());
+        let prelude_crc = crc32(&bytes[..8]);
+        bytes.extend_from_slice(&prelude_crc.to_be_bytes());
+        bytes.extend_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+        let body_crc = crc32(&bytes);
+        bytes.extend_from_slice(&body_crc.to_be_bytes());
+
+        let frames = decoder.push(&bytes);
+
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(f, Err(FrameError::Malformed { .. }))),
+            "{frames:?}"
+        );
+    }
 }

@@ -297,4 +297,40 @@ mod tests {
         let events = parse_events("data: last");
         assert_eq!(events, vec!["last"]);
     }
+    #[test]
+    fn the_decoder_surfaces_a_trailing_event_that_never_got_its_blank_line() {
+        // The real decoder, not the string-splitting helper. A provider that
+        // closes the connection immediately after its last frame leaves a
+        // complete-looking event in the buffer; treating EOF as the terminator
+        // is what stops the final frame being silently lost.
+        let mut decoder = SseDecoder::new();
+        assert!(decoder.push("data: last").expect("push").is_empty());
+
+        let flushed = decoder.flush();
+
+        assert_eq!(flushed, vec!["last"]);
+    }
+
+    #[test]
+    fn flushing_nothing_pending_yields_nothing() {
+        let mut decoder = SseDecoder::new();
+        assert!(decoder.flush().is_empty());
+    }
+
+    #[test]
+    fn a_complete_event_is_not_flushed_twice() {
+        let mut decoder = SseDecoder::new();
+        let events = decoder.push("data: one\n\n").expect("push");
+        assert_eq!(events, vec!["one"]);
+        // The event was already delivered; the buffer is empty.
+        assert!(decoder.flush().is_empty());
+    }
+
+    #[test]
+    fn a_trailing_event_with_several_data_lines_is_joined() {
+        let mut decoder = SseDecoder::new();
+        decoder.push("data: a\ndata: b").expect("push");
+        let flushed = decoder.flush();
+        assert_eq!(flushed, vec!["a\nb"]);
+    }
 }
