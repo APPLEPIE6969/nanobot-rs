@@ -63,8 +63,18 @@ impl PromptContext {
 /// `os_info` supplies it. `sysinfo` was tried first and has no such API at all,
 /// which is noted so nobody repeats the experiment.
 fn detect_os() -> String {
+    os_name(os_info::get().os_type()).to_string()
+}
+
+/// Maps an OS type to the family name the prompt uses.
+///
+/// Split from [`detect_os`] so the mapping can be checked for every platform
+/// rather than only the one the test happens to run on. A match arm for a
+/// platform you are not running is otherwise never executed and never wrong --
+/// it is simply never seen.
+fn os_name(os_type: os_info::Type) -> &'static str {
     use os_info::Type;
-    let name = match os_info::get().os_type() {
+    match os_type {
         Type::Unknown => "",
         Type::Windows | Type::Cygwin => "windows",
         Type::Macos | Type::Ios | Type::Emscripten => "macos",
@@ -81,8 +91,7 @@ fn detect_os() -> String {
         // distribution: telling a model it is on "Alpine" implies a package
         // manager it may not have.
         _ => "linux",
-    };
-    name.to_string()
+    }
 }
 
 /// Builds the system prompt.
@@ -296,5 +305,58 @@ mod tests {
         // test and fail this one.
         let os = detect_os();
         assert_eq!(os, std::env::consts::OS, "runtime OS disagrees with target");
+    }
+    #[test]
+    fn every_os_type_maps_to_a_family_the_prompt_can_use() {
+        // The mapping is checked for every platform, not just the one the test
+        // runs on. An arm for a platform you are not running is otherwise never
+        // executed and never wrong -- it is simply never seen.
+        use os_info::Type;
+        for (os_type, want) in [
+            (Type::Windows, "windows"),
+            (Type::Cygwin, "windows"),
+            (Type::Macos, "macos"),
+            (Type::Ios, "macos"),
+            (Type::Emscripten, "macos"),
+            (Type::FreeBSD, "freebsd"),
+            (Type::MidnightBSD, "freebsd"),
+            (Type::DragonFly, "freebsd"),
+            (Type::OpenBSD, "openbsd"),
+            (Type::NetBSD, "netbsd"),
+            (Type::HardenedBSD, "hardenedbsd"),
+            (Type::Illumos, "illumos"),
+            (Type::Redox, "redox"),
+            (Type::AIX, "aix"),
+            (Type::Android, "android"),
+            (Type::Unknown, ""),
+        ] {
+            assert_eq!(os_name(os_type), want, "{os_type:?}");
+        }
+    }
+
+    #[test]
+    fn a_linux_distribution_is_reported_as_the_family() {
+        // Telling a model it is on "Alpine" implies a package manager it may not
+        // have. The prompt needs the family.
+        use os_info::Type;
+        for distribution in [
+            Type::Ubuntu,
+            Type::Debian,
+            Type::Fedora,
+            Type::Alpine,
+            Type::Arch,
+        ] {
+            assert_eq!(os_name(distribution), "linux", "{distribution:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_text_channel_is_told_not_to_use_markdown() {
+        // WhatsApp and SMS do not render markdown, so telling the model to use
+        // it produces literal asterisks in the user's chat.
+        for channel in ["whatsapp", "sms"] {
+            let hint = format_hint(channel);
+            assert!(hint.contains("plain text only"), "{channel}: {hint}");
+        }
     }
 }

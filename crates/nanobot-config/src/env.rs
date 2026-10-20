@@ -442,4 +442,58 @@ mod tests {
             );
         });
     }
+    #[test]
+    fn a_nested_reference_is_expanded() {
+        // The scanner counts brace depth, so a default that is itself a
+        // reference does not end the outer one early.
+        //
+        // One call, not two: the helper holds a global lock, so nesting it
+        // deadlocks.
+        with_vars(
+            &[
+                ("NANOBOT_TEST_INNER", Some("inner")),
+                ("NANOBOT_TEST_OUTER", None),
+            ],
+            || {
+                let (out, substituted) = expand("${NANOBOT_TEST_OUTER:-${NANOBOT_TEST_INNER}}");
+                assert!(substituted, "{out}");
+                // One pass expands the outer reference; the inner one is
+                // expanded by the next round.
+                assert_eq!(out, "${NANOBOT_TEST_INNER}");
+            },
+        );
+    }
+
+    #[test]
+    fn a_nested_reference_resolves_over_several_rounds() {
+        with_vars(
+            &[
+                ("NANOBOT_TEST_INNER", Some("inner")),
+                ("NANOBOT_TEST_OUTER", None),
+            ],
+            || {
+                let resolved = resolve_in_text("${NANOBOT_TEST_OUTER:-${NANOBOT_TEST_INNER}}")
+                    .expect("should resolve");
+                assert_eq!(resolved, "inner");
+            },
+        );
+    }
+
+    #[test]
+    fn a_default_is_used_when_the_variable_is_unset() {
+        with_var("NANOBOT_TEST_ABSENT", None, || {
+            let (out, substituted) = expand("${NANOBOT_TEST_ABSENT:-fallback}");
+            assert!(substituted, "{out}");
+            assert_eq!(out, "fallback");
+        });
+    }
+
+    #[test]
+    fn a_double_brace_reference_consumes_both_braces() {
+        with_var("NANOBOT_TEST_DOUBLE", Some("value"), || {
+            let (out, substituted) = expand("{{NANOBOT_TEST_DOUBLE}}");
+            assert!(substituted, "{out}");
+            assert_eq!(out, "value");
+        });
+    }
 }
