@@ -658,3 +658,25 @@ not *escape* the workspace either, whichever way the platform reads it.
 
 This is what the CI matrix is for. Both failures were invisible on the machine
 that wrote them, and both were one line each.
+
+### Never guess an auth header from a display name
+
+The header style used to be inferred from whether the base URL *or the display
+name* contained "azure". That gave a self-hosted proxy named "azure-gateway" an
+`api-key` header and a 401, and a real Azure endpoint behind a vanity domain a
+bearer token. `authHeader` is now explicit, with the URL check kept only as a
+fallback for configs written before the field existed.
+
+The display-name half of the guess outlived the fix, and a test written much
+later caught it still there. A display name is a label the owner typed; it says
+nothing about what is on the other end of the connection. The URL is a better
+signal and still a guess, which is why the explicit field exists.
+
+Generalisable: a heuristic keyed on *user-chosen text* is a guess about the
+world wearing a disguise. A heuristic keyed on an address is at least about the
+address. When one has to pick, pick the one the peer cannot rename.
+
+The related trap, in the same family: a credential-shaped check that greps for a
+pattern will match its own source. The workflow that guards the repository
+matched itself, then matched the changelog entry describing the fix. The pattern
+is now assembled at runtime so it never appears literally in the tree.
