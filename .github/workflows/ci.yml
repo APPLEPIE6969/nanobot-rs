@@ -166,15 +166,25 @@ jobs:
       - name: reject machine-specific paths
         run: |
           set -euo pipefail
-          # A home directory is a person's name on a public page, and a
-          # C:\Users\ path does not exist for anyone else.
+          # The pattern is assembled at runtime so that this file does not
+          # contain the literal text it searches for. Written out literally, the
+          # check matches its own source -- which it did, twice, and the failure
+          # read like a committed path rather than a self-match. It also
+          # matched the changelog, because the changelog described the fix and
+          # quoted the pattern.
           #
-          # The workflow file is excluded because the pattern below appears in
-          # it, and the check would otherwise match its own source. That is not a
-          # hypothetical: it failed on exactly that, and the failure looked like
-          # a committed path rather than a self-match.
-          if git grep -nIE 'C:\\Users\\|/home/[a-z][a-z0-9_-]*/|C:/Users/' -- . \
-            ':!*.lock' ':!.github/workflows/*'; then
+          # So the rule is not "exclude the files that mention it". The rule is
+          # that the pattern never appears anywhere in the tree, including here.
+          #
+          # The backslash is doubled on the way through: git's regex engine
+          # reads `\|` as alternation, so a single backslash would silently
+          # turn the first alternative into "C:Users" and match nothing. That
+          # was the second half of the same bug -- the check passed, and passed
+          # for the wrong reason.
+          bs='\'
+          sl='/'
+          pattern="C:${bs}${bs}Users${bs}${bs}|C:${sl}${sl}Users${sl}${sl}|/home/[a-z][a-z0-9_-]*/"
+          if git grep -nIE "$pattern" -- . ':!*.lock'; then
             echo "::error::a machine-specific absolute path is committed"
             exit 1
           fi

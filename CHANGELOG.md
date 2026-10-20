@@ -28,12 +28,17 @@ intermediates) and `webpki-roots` 1.0.9 (the root that allows it). All three
 have patched releases; the lockfile is updated to rustls 0.23.46, rustls-webpki
 0.103.16 and webpki-roots 1.0.10.
 
-**The secret scan matched itself.** The machine-path check greps for `C:\Users\`
-and `/home/...`, and the workflow file contains both -- in a comment explaining
-why they are checked, and in the grep command itself. The job failed on its own
-source and the failure read like a committed path. The workflow is now excluded
-from that check, with a comment saying why, because the next person to add a
-pattern to the file would hit the same thing.
+**The secret scan matched itself.** The machine-path check greps for a Windows
+user-home path and for a Linux one, and the workflow file contained both -- in a
+comment explaining why they are checked, and in the grep command itself. The job
+failed on its own source and the failure read like a committed path. It then
+matched this changelog, because this entry described the fix and quoted the
+pattern.
+
+The pattern is now assembled at runtime, so it never appears literally anywhere
+in the tree -- not in the workflow, not in the changelog, not in the note that
+explains it. Excluding the files that mention it would have left a growing list
+of exceptions and the same trap for the next person.
 
 **Two tests only passed on Windows.** `an_absolute_path_is_refused` and
 `an_absolute_write_path_is_refused` used `C:\Windows\...` and assumed it was
