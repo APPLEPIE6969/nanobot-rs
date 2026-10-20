@@ -7,6 +7,10 @@
 /STATUS.md
 /PLAN.md
 
+# Local agent-tool configuration. It points at the files above, which are not
+# shipped, so it is meaningless to anyone else.
+/opencode.json
+
 # Rust build output
 /target/
 **/*.rs.bk
