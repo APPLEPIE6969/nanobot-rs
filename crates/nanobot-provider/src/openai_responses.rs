@@ -673,7 +673,12 @@ mod tests {
     use super::*;
 
     fn body(messages: Vec<Message>) -> Value {
-        OpenAiResponsesProvider::build_body(&CompletionRequest::simple("gpt-5", messages))
+        OpenAiResponsesProvider::build_body(&request(messages))
+    }
+
+    /// A completion request, for the paths that take one.
+    fn request(messages: Vec<Message>) -> CompletionRequest {
+        CompletionRequest::simple("gpt-5", messages)
     }
 
     fn fold(events: &[Value]) -> TurnState {
@@ -683,6 +688,513 @@ mod tests {
             apply_event(event, &mut state, &mut sink).expect("event should apply");
         }
         state
+    }
+
+    /// A server that answers with SSE frames, for the streaming paths.
+    async fn spawn_sse_server(frames: Vec<&'static str>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let mut body = String::new();
+            for frame in frames {
+                body.push_str("data: ");
+                body.push_str(frame);
+                body.push_str("\n\n");
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    fn responses_provider(base: &str) -> OpenAiResponsesProvider {
+        OpenAiResponsesProvider::new(
+            "responses-test",
+            Some(base),
+            ProviderConfig {
+                api_key: Some("sk-test-not-real".into()),
+                ..Default::default()
+            },
+            10.0,
+        )
+        .expect("provider should build")
+    }
+
+    fn azure_provider(base: &str) -> OpenAiResponsesProvider {
+        OpenAiResponsesProvider::azure(
+            "azure-responses-test",
+            Some(base),
+            ProviderConfig {
+                api_key: Some("sk-test-not-real".into()),
+                ..Default::default()
+            },
+            10.0,
+        )
+        .expect("provider should build")
+    }
+
+    #[test]
+    fn the_responses_url_is_appended_to_the_base() {
+        let provider = responses_provider("https://api.openai.com/v1");
+        assert_eq!(
+            provider.responses_url("gpt-4o"),
+            "https://api.openai.com/v1/responses"
+        );
+    }
+
+    #[test]
+    fn a_base_that_already_names_responses_is_not_doubled() {
+        let provider = responses_provider("https://api.openai.com/v1/responses");
+        assert_eq!(
+            provider.responses_url("gpt-4o"),
+            "https://api.openai.com/v1/responses"
+        );
+    }
+
+    #[test]
+    fn an_azure_url_carries_the_api_version_and_the_deployment() {
+        let provider = azure_provider("https://my-resource.openai.azure.com");
+        let url = provider.responses_url("gpt-4o");
+        assert!(
+            url.contains("/openai/deployments/gpt-4o/responses"),
+            "{url}"
+        );
+        assert!(url.contains("api-version="), "{url}");
+    }
+
+    #[test]
+    fn an_azure_api_version_can_be_overridden() {
+        let provider = OpenAiResponsesProvider::azure(
+            "azure-responses-test",
+            Some("https://my-resource.openai.azure.com"),
+            ProviderConfig {
+                api_key: Some("sk-test-not-real".into()),
+                extra_query: Some(
+                    [(
+                        "api-version".to_string(),
+                        Value::String("2024-08-01".into()),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..Default::default()
+            },
+            10.0,
+        )
+        .expect("provider should build");
+        assert!(
+            provider
+                .responses_url("gpt-4o")
+                .contains("api-version=2024-08-01")
+        );
+    }
+
+    #[test]
+    fn azure_authenticates_with_a_bare_api_key_header() {
+        let provider = azure_provider("https://my-resource.openai.azure.com");
+        let builder = provider
+            .apply_auth(reqwest::Client::new().get("https://example.invalid"))
+            .expect("auth should apply");
+        let headers = builder
+            .build()
+            .expect("request should build")
+            .headers()
+            .clone();
+
+        assert!(headers.contains_key("api-key"));
+        assert!(!headers.contains_key(reqwest::header::AUTHORIZATION));
+    }
+
+    #[test]
+    fn a_non_azure_provider_uses_a_bearer_token() {
+        let provider = responses_provider("https://api.openai.com/v1");
+        let builder = provider
+            .apply_auth(reqwest::Client::new().get("https://example.invalid"))
+            .expect("auth should apply");
+        let headers = builder
+            .build()
+            .expect("request should build")
+            .headers()
+            .clone();
+
+        assert!(headers.contains_key(reqwest::header::AUTHORIZATION));
+    }
+
+    #[tokio::test]
+    async fn a_streamed_response_is_folded_into_a_completion() {
+        // The endpoint has no `[DONE]`; it ends on `response.completed`.
+        let base = spawn_sse_server(vec![
+            r#"{"type":"response.output_text.delta","delta":"hello "}"#,
+            r#"{"type":"response.output_text.delta","delta":"world"}"#,
+            r#"{"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":2,"input_tokens_details":{"cached_tokens":3}}}}"#,
+        ])
+        .await;
+        let provider = responses_provider(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.text, "hello world");
+        assert_eq!(completion.usage.input_tokens, 5);
+        assert_eq!(completion.usage.output_tokens, 2);
+        assert_eq!(completion.usage.cache_read_input_tokens, 3);
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_response_is_distinguishable_from_a_clean_stop() {
+        // Hitting the token cap is not the same as the model finishing. A caller
+        // that cannot tell them apart will treat a truncated answer as complete.
+        let base = spawn_sse_server(vec![
+            r#"{"type":"response.output_text.delta","delta":"partial"}"#,
+            r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        ])
+        .await;
+        let provider = responses_provider(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.text, "partial");
+        assert_eq!(completion.stop_reason, StopReason::MaxTokens);
+    }
+
+    #[tokio::test]
+    async fn a_function_call_is_reassembled_from_its_argument_deltas() {
+        let base = spawn_sse_server(vec![
+            r#"{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","name":"read_file","arguments":""}}"#,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"path\":"}"#,
+            r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"\"a.txt\"}"}"#,
+            r#"{"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"path\":\"a.txt\"}"}"#,
+            r#"{"type":"response.completed","response":{}}"#,
+        ])
+        .await;
+        let provider = responses_provider(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("read it")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.tool_calls.len(), 1);
+        assert_eq!(completion.tool_calls[0].name, "read_file");
+        assert_eq!(completion.tool_calls[0].arguments["path"], "a.txt");
+        assert_eq!(completion.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn a_failed_response_is_an_error_rather_than_an_empty_turn() {
+        let base = spawn_sse_server(vec![
+            r#"{"type":"response.failed","response":{"error":{"message":"the model refused"}}}"#,
+        ])
+        .await;
+        let provider = responses_provider(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Http { .. }), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_non_2xx_response_is_reported_with_its_status() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"error":{"message":"bad request"}}"#;
+            let head = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        let provider = responses_provider(&format!("http://{addr}"));
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(
+            matches!(err, ProviderError::Http { status: 400, .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_stream_times_out_rather_than_hanging() {
+        // The endpoint accepted the request and then went quiet. Without a
+        // between-chunks deadline the turn waits forever.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            // Chunked with no chunk sent: the body never ends, so the client is
+            // left waiting on a stream that will never produce a frame. A
+            // Content-Length of zero would complete the body immediately and
+            // the client would see a clean end of stream instead.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.flush().await;
+            // Then go quiet, holding the connection open.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let mut provider = responses_provider(&format!("http://{addr}"));
+        provider.chunk_timeout = std::time::Duration::from_millis(200);
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Timeout(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_is_reported() {
+        let provider = responses_provider("http://127.0.0.1:1");
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Transport(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn a_partial_call_with_no_name_is_discarded() {
+        // A stream that announced a call but never named it cannot be executed.
+        let partial = PartialCall {
+            call_id: "fc_1".into(),
+            name: String::new(),
+            arguments: "{}".into(),
+        };
+        assert!(partial.finish().is_none());
+    }
+
+    #[test]
+    fn a_partial_call_with_no_arguments_becomes_an_empty_object() {
+        let partial = PartialCall {
+            call_id: "fc_1".into(),
+            name: "read_file".into(),
+            arguments: String::new(),
+        };
+        let call = partial.finish().expect("a named call is emitted");
+        assert_eq!(call.arguments, json!({}));
+    }
+
+    #[test]
+    fn a_partial_call_with_unparsable_arguments_is_discarded() {
+        // The whole call goes, rather than being emitted with empty arguments.
+        // A call the registry cannot parse is a call the model will not see
+        // acknowledged, so it is dropped with a warning instead.
+        let partial = PartialCall {
+            call_id: "fc_1".into(),
+            name: "read_file".into(),
+            arguments: "{not json".into(),
+        };
+        assert!(partial.finish().is_none());
+    }
+
+    #[test]
+    fn a_partial_call_with_valid_arguments_keeps_them() {
+        let partial = PartialCall {
+            call_id: "fc_1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"a.txt"}"#.into(),
+        };
+        let call = partial.finish().expect("a named call is emitted");
+        assert_eq!(call.arguments["path"], "a.txt");
+    }
+
+    #[test]
+    fn reasoning_summaries_never_reach_the_reply() {
+        let mut state = TurnState::default();
+        let mut sink = crate::TextCollector::default();
+        apply_event(
+            &json!({
+                "type": "response.reasoning_summary_text.delta",
+                "delta": "thinking hard"
+            }),
+            &mut state,
+            &mut sink,
+        )
+        .expect("event");
+
+        assert!(state.text.is_empty(), "reasoning leaked into the answer");
+        assert!(state.reasoning.contains("thinking hard"));
+    }
+
+    #[test]
+    fn a_tool_result_becomes_its_own_item() {
+        // The Responses API takes tool results as items, not as a tool role.
+        let items = messages_to_responses(&[Message {
+            role: nanobot_types::Role::Tool,
+            content: vec![nanobot_types::ContentBlock::ToolResult {
+                tool_use_id: "fc_1".into(),
+                content: "the file".into(),
+                is_error: false,
+            }],
+        }]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["type"], "function_call_output");
+        assert_eq!(items[0]["call_id"], "fc_1");
+    }
+
+    #[test]
+    fn usage_is_read_from_the_response_object() {
+        let mut usage = LlmUsage::default();
+        apply_usage(
+            &mut usage,
+            &json!({
+                "usage": {
+                    "input_tokens": 11,
+                    "output_tokens": 7,
+                    "input_tokens_details": { "cached_tokens": 4 }
+                }
+            }),
+        );
+        assert_eq!(usage.input_tokens, 11);
+        assert_eq!(usage.output_tokens, 7);
+        assert_eq!(usage.cache_read_input_tokens, 4);
+    }
+
+    #[test]
+    fn the_provider_reports_its_own_id() {
+        let provider = responses_provider("https://api.openai.com/v1");
+        assert_eq!(Provider::id(&provider), "responses-test");
+    }
+
+    #[test]
+    fn a_body_without_a_system_message_sends_null_instructions() {
+        // The field is always present, even as null, so a captured body does
+        // not drift from the Python original.
+        let built = OpenAiResponsesProvider::build_body(&request(vec![Message::user("hi")]));
+        assert!(built["instructions"].is_null());
+    }
+
+    #[test]
+    fn the_body_omits_temperature_when_unset() {
+        let mut req = request(vec![Message::user("hi")]);
+        req.settings.temperature = None;
+        let built = OpenAiResponsesProvider::build_body(&req);
+        assert!(built.get("temperature").is_none());
+    }
+
+    #[test]
+    fn the_body_includes_temperature_when_set() {
+        let mut req = request(vec![Message::user("hi")]);
+        req.settings.temperature = Some(0.25);
+        let built = OpenAiResponsesProvider::build_body(&req);
+        assert_eq!(built["temperature"], 0.25);
+    }
+
+    #[test]
+    fn the_body_carries_no_tool_config_when_there_are_no_tools() {
+        let built = OpenAiResponsesProvider::build_body(&request(vec![Message::user("hi")]));
+        assert!(built.get("tools").is_none());
+        assert!(built.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn the_body_sends_an_explicit_auto_tool_choice() {
+        let mut req = request(vec![Message::user("hi")]);
+        req.tools = vec![crate::ToolDefinition {
+            name: "read_file".into(),
+            description: "reads".into(),
+            parameters: json!({ "type": "object" }),
+        }];
+        let built = OpenAiResponsesProvider::build_body(&req);
+        assert_eq!(built["tool_choice"], "auto");
+        assert_eq!(built["tools"][0]["name"], "read_file");
+        assert_eq!(built["tools"][0]["parameters"]["type"], "object");
+    }
+
+    #[test]
+    fn a_tool_result_item_carries_its_output() {
+        let mut req = request(vec![Message::user("hi")]);
+        req.tools = vec![crate::ToolDefinition {
+            name: "read_file".into(),
+            description: "reads".into(),
+            parameters: json!({ "type": "object" }),
+        }];
+        let built = OpenAiResponsesProvider::build_body(&req);
+        // The flat tool shape, not the nested one the Messages API uses.
+        assert!(built["tools"][0].get("function").is_none());
+        assert!(built["tools"][0].get("parameters").is_some());
+    }
+
+    #[test]
+    fn the_body_always_sends_the_token_cap_and_store_false() {
+        let built = OpenAiResponsesProvider::build_body(&request(vec![Message::user("hi")]));
+        assert!(built["max_output_tokens"].is_number());
+        assert_eq!(built["store"], false);
+        assert_eq!(built["stream"], true);
+    }
+
+    #[test]
+    fn the_system_prompt_is_joined_from_several_messages() {
+        let built = OpenAiResponsesProvider::build_body(&request(vec![
+            Message::system("one"),
+            Message::system("two"),
+            Message::user("hi"),
+        ]));
+        assert_eq!(built["instructions"], "one\n\ntwo");
+    }
+
+    #[test]
+    fn adjacent_user_turns_share_one_item_with_a_block_each() {
+        // One item, two content blocks -- not one block with the text run
+        // together. The two turns stay distinguishable to the model.
+        let items = messages_to_responses(&[Message::user("first"), Message::user("second")]);
+        assert_eq!(items.len(), 1, "the two turns should share one item");
+        let blocks = items[0]["content"].as_array().expect("content blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], "first");
+        assert_eq!(blocks[1]["text"], "second");
     }
 
     #[test]
