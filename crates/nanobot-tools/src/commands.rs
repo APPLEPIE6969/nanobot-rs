@@ -158,6 +158,202 @@ mod tests {
     use super::*;
     use nanobot_bus::session_store::TranscriptEntry;
 
+    /// A store with a couple of turns in it.
+    fn store_with_turns(dir: &std::path::Path, key: &str) -> SessionStore {
+        let store = SessionStore::new(dir);
+        for i in 0..3 {
+            store
+                .append(
+                    key,
+                    &TranscriptEntry {
+                        role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                        content: format!("turn {i}"),
+                        tool_call_ids: Vec::new(),
+                        timestamp: i as i64,
+                    },
+                )
+                .expect("append");
+        }
+        store
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nb-cmd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn the_status_names_the_model_the_workspace_and_the_turn_count() {
+        let dir = temp_dir("status");
+        let store = Arc::new(store_with_turns(&dir, "k"));
+        let text = status_text(&store, "k", "some-model", std::path::Path::new("/work"));
+
+        assert!(text.contains("some-model"), "{text}");
+        assert!(text.contains("/work"), "{text}");
+        assert!(text.contains("3 stored turn(s)"), "{text}");
+        assert!(text.contains("Compacted: no"), "{text}");
+    }
+
+    #[test]
+    fn the_status_reports_the_summary_coverage_when_compacted() {
+        // The window is what the model actually sees, which is usually not the
+        // stored count. Reporting only the stored count would suggest a long
+        // session is fully remembered when most of it is summarised.
+        let dir = temp_dir("status-compacted");
+        let store = Arc::new(store_with_turns(&dir, "k"));
+        store
+            .save_checkpoint(
+                "k",
+                &nanobot_bus::session_store::Checkpoint {
+                    covers_through: 12,
+                    summary: "a summary".into(),
+                    updated: 1,
+                },
+            )
+            .expect("checkpoint");
+        let text = status_text(&store, "k", "m", std::path::Path::new("/work"));
+
+        assert!(text.contains("summary covers 12"), "{text}");
+    }
+
+    #[test]
+    fn the_status_of_an_unknown_session_reports_zero_turns() {
+        let dir = temp_dir("status-empty");
+        let store = SessionStore::new(&dir);
+        let text = status_text(&store, "missing", "m", std::path::Path::new("/work"));
+        assert!(text.contains("0 stored turn(s)"), "{text}");
+    }
+
+    #[test]
+    fn a_reset_clears_the_session() {
+        let dir = temp_dir("reset");
+        let store = Arc::new(store_with_turns(&dir, "k"));
+        assert!(store.exists("k"));
+
+        let reply = run(
+            Command::New,
+            &store,
+            "k",
+            "m",
+            std::path::Path::new("/work"),
+        )
+        .expect("a reply");
+
+        assert!(reply.contains("Session reset"), "{reply}");
+        assert!(!store.exists("k"), "the transcript survived the reset");
+    }
+
+    #[test]
+    fn a_reset_of_an_already_empty_session_says_so() {
+        // Saying "reset" for a session that was never there would be a lie
+        // about a state change.
+        let dir = temp_dir("reset-empty");
+        let store = Arc::new(SessionStore::new(&dir));
+        let reply = run(
+            Command::New,
+            &store,
+            "k",
+            "m",
+            std::path::Path::new("/work"),
+        )
+        .expect("a reply");
+        assert!(reply.contains("already empty"), "{reply}");
+    }
+
+    #[test]
+    fn a_reset_also_clears_the_checkpoint() {
+        // A checkpoint left behind a deleted transcript would make the next
+        // session appear to remember a conversation it was never told.
+        let dir = temp_dir("reset-checkpoint");
+        let store = Arc::new(store_with_turns(&dir, "k"));
+        store
+            .save_checkpoint(
+                "k",
+                &nanobot_bus::session_store::Checkpoint {
+                    covers_through: 2,
+                    summary: "s".into(),
+                    updated: 1,
+                },
+            )
+            .expect("checkpoint");
+        assert!(store.is_compacted("k"));
+
+        run(
+            Command::New,
+            &store.clone(),
+            "k",
+            "m",
+            std::path::Path::new("/work"),
+        )
+        .expect("a reply");
+
+        assert!(
+            !store.is_compacted("k"),
+            "the checkpoint survived the reset"
+        );
+    }
+
+    #[test]
+    fn the_history_command_lists_the_recent_turns() {
+        let dir = temp_dir("history");
+        let store = Arc::new(store_with_turns(&dir, "k"));
+        let reply = run(
+            Command::History,
+            &store,
+            "k",
+            "m",
+            std::path::Path::new("/work"),
+        )
+        .expect("a reply");
+
+        assert!(reply.contains("turn 0"), "{reply}");
+        assert!(reply.contains("turn 2"), "{reply}");
+    }
+
+    #[test]
+    fn the_help_command_lists_every_command() {
+        let dir = temp_dir("help");
+        let store = Arc::new(SessionStore::new(&dir));
+        let reply = run(
+            Command::Help,
+            &store,
+            "k",
+            "m",
+            std::path::Path::new("/work"),
+        )
+        .expect("a reply");
+        for command in ["/help", "/status", "/new", "/history", "/compact", "/stop"] {
+            assert!(
+                reply.contains(command),
+                "{command} missing from the help text"
+            );
+        }
+    }
+
+    #[test]
+    fn the_compact_and_stop_commands_are_not_answered_here() {
+        // Both are handled elsewhere: `/compact` needs a provider, and `/stop`
+        // needs the gateway, which is the only place that knows which task to
+        // abort.
+        let dir = temp_dir("other");
+        let store = Arc::new(SessionStore::new(&dir));
+        for command in [Command::Compact, Command::Stop] {
+            assert!(
+                run(
+                    command,
+                    &store.clone(),
+                    "k",
+                    "m",
+                    std::path::Path::new("/work")
+                )
+                .is_none(),
+                "{command:?} should not be answered here"
+            );
+        }
+    }
+
     #[test]
     fn every_command_is_recognised_and_nothing_else_is() {
         for (text, want) in [

@@ -178,6 +178,70 @@ mod tests {
     /// Tests run in parallel, and a directory keyed only by process id is
     /// shared by all of them -- one test's `write_file` lands inside another's
     /// `edit_file` assertion.
+    #[test]
+    fn the_write_tool_describes_itself() {
+        // The description is what the model reads to decide whether to call the
+        // tool. An empty one makes the tool unusable however correct the
+        // implementation is.
+        let (_, tools) = setup();
+        let tool = by_name(&tools, "write_file");
+        assert!(!tool.description().is_empty());
+        assert!(tool.description().contains("workspace"));
+    }
+
+    #[test]
+    fn the_write_schema_requires_a_path_and_content() {
+        let (_, tools) = setup();
+        let schema = by_name(&tools, "write_file").parameters().clone();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(schema["properties"]["content"]["type"], "string");
+        let required = schema["required"].as_array().expect("required list");
+        assert!(required.contains(&serde_json::json!("path")));
+        assert!(required.contains(&serde_json::json!("content")));
+        // Extra properties are refused, so a model cannot pass a typo'd key and
+        // have it silently ignored.
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[test]
+    fn the_edit_tool_describes_itself() {
+        let (_, tools) = setup();
+        let tool = by_name(&tools, "edit_file");
+        assert!(!tool.description().is_empty());
+        assert!(tool.description().contains("exactly once"));
+    }
+
+    #[test]
+    fn the_edit_schema_requires_all_three_fields() {
+        let (_, tools) = setup();
+        let schema = by_name(&tools, "edit_file").parameters().clone();
+        assert_eq!(schema["type"], "object");
+        let required = schema["required"].as_array().expect("required list");
+        assert!(required.contains(&serde_json::json!("path")));
+        assert!(required.contains(&serde_json::json!("old_string")));
+        assert!(required.contains(&serde_json::json!("new_string")));
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[tokio::test]
+    async fn a_write_without_a_path_is_refused() {
+        let (_, tools) = setup();
+        let result = by_name(&tools, "write_file")
+            .execute(serde_json::json!({ "content": "x" }))
+            .await;
+        assert!(result.is_error, "a write with no path was accepted");
+    }
+
+    #[tokio::test]
+    async fn a_write_without_content_is_refused() {
+        let (_, tools) = setup();
+        let result = by_name(&tools, "write_file")
+            .execute(serde_json::json!({ "path": "a.txt" }))
+            .await;
+        assert!(result.is_error, "a write with no content was accepted");
+    }
+
     fn setup() -> (PathBuf, Vec<std::sync::Arc<dyn Tool>>) {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
