@@ -1326,4 +1326,297 @@ mod tests {
         assert!(body.get("parse_mode").is_none());
         assert_eq!(body["text"], "Hello!");
     }
+    #[tokio::test]
+    async fn an_empty_reply_is_not_posted() {
+        // An empty bubble is silence on the user's screen; better to say
+        // nothing than to post a blank message.
+        let fake = FakeTelegram::start(vec![]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+        let empty = OutboundMessage::text("telegram", "4242", "   ");
+
+        channel.send(&empty, &mut live).await;
+
+        assert!(
+            fake.methods().is_empty(),
+            "an empty reply was posted: {:?}",
+            fake.methods()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_partial_opens_a_message_and_a_later_one_edits_it() {
+        // One answer must not become a dozen messages. The stream id is what
+        // ties the edits to the original.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":501}}"#,
+            ),
+            ("editMessageText", "200", r#"{"ok":true,"result":true}"#),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut partial = stream("s1");
+        partial.partial = true;
+        partial.content = "first".into();
+        channel.send(&partial, &mut live).await;
+
+        let mut later = stream("s1");
+        later.partial = true;
+        later.content = "first and more".into();
+        channel.send(&later, &mut live).await;
+
+        let methods = fake.methods();
+        assert_eq!(
+            methods,
+            vec!["sendMessage".to_string(), "editMessageText".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_reply_edits_the_partial_it_opened() {
+        // The duplicate-message bug: the final reply was posted as a new message
+        // instead of editing the one the stream had already created, so the user
+        // saw both the partial and the answer.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":501}}"#,
+            ),
+            ("editMessageText", "200", r#"{"ok":true,"result":true}"#),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut partial = stream("s1");
+        partial.partial = true;
+        channel.send(&partial, &mut live).await;
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "the complete answer".into();
+        channel.send(&final_msg, &mut live).await;
+
+        let methods = fake.methods();
+        assert_eq!(
+            methods,
+            vec!["sendMessage".to_string(), "editMessageText".to_string()],
+            "the completed reply was posted as a second message"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_completed_reply_with_no_stream_is_posted() {
+        let fake = FakeTelegram::start(vec![(
+            "sendMessage",
+            "200",
+            r#"{"ok":true,"result":{"message_id":601}}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        channel.send(&final_msg, &mut live).await;
+
+        assert_eq!(fake.methods(), vec!["sendMessage".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_table_reply_deletes_the_partial_it_superseded() {
+        // Rich messages cannot be edited, so the partial is deleted rather than
+        // left alongside the real answer.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":701}}"#,
+            ),
+            (
+                "sendRichMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":702}}"#,
+            ),
+            ("deleteMessage", "200", r#"{"ok":true,"result":true}"#),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut partial = stream("s1");
+        partial.partial = true;
+        partial.content = "a table".into();
+        channel.send(&partial, &mut live).await;
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "| Tool |\n|---|---|\n| read_file |".into();
+        channel.send(&final_msg, &mut live).await;
+
+        let methods = fake.methods();
+        assert!(
+            methods.contains(&"sendRichMessage".to_string()),
+            "{methods:?}"
+        );
+        assert!(
+            methods.contains(&"deleteMessage".to_string()),
+            "{methods:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rich_reply_falls_back_to_a_plain_message_when_unsupported() {
+        // A client that cannot render rich blocks must still get the answer --
+        // as plain text with the table left as markdown, which is ugly but
+        // readable.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendRichMessage",
+                "400",
+                r#"{"ok":false,"error_code":400,"description":"Bad Request: unsupported"}"#,
+            ),
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":801}}"#,
+            ),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "| Tool |\n|---|---|\n| read_file |".into();
+        channel.send(&final_msg, &mut live).await;
+
+        let methods = fake.methods();
+        assert!(
+            methods.contains(&"sendRichMessage".to_string()),
+            "{methods:?}"
+        );
+        assert!(methods.contains(&"sendMessage".to_string()), "{methods:?}");
+    }
+
+    #[tokio::test]
+    async fn a_markdown_parse_error_falls_back_to_plain_text() {
+        // Telegram refuses the whole message when it cannot parse the
+        // markdown, so the user would get nothing. Losing formatting is a far
+        // better outcome than losing the reply.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendMessage",
+                "400",
+                r#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}"#,
+            ),
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":901}}"#,
+            ),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "**bold**".into();
+        channel.send(&final_msg, &mut live).await;
+
+        assert_eq!(
+            fake.methods().len(),
+            2,
+            "the plain-text retry never happened"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_long_reply_is_split_into_several_messages() {
+        // Telegram rejects a message over 4096 characters. One long answer must
+        // not be silently lost.
+        let fake = FakeTelegram::start(vec![(
+            "sendMessage",
+            "200",
+            r#"{"ok":true,"result":{"message_id":1001}}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "x".repeat(MESSAGE_LIMIT + 100);
+        channel.send(&final_msg, &mut live).await;
+
+        assert_eq!(
+            fake.methods().len(),
+            2,
+            "a long reply was not split: {:?}",
+            fake.methods()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_is_logged_rather_than_panicking() {
+        // The gateway must not die because Telegram had a bad minute.
+        let fake = FakeTelegram::start(vec![(
+            "sendMessage",
+            "500",
+            r#"{"ok":false,"error_code":500,"description":"internal"}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        channel.send(&final_msg, &mut live).await;
+
+        assert_eq!(fake.methods(), vec!["sendMessage".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_partial_update_is_logged_rather_than_panicking() {
+        let fake = FakeTelegram::start(vec![(
+            "sendMessage",
+            "500",
+            r#"{"ok":false,"error_code":500,"description":"internal"}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+
+        let mut partial = stream("s1");
+        partial.partial = true;
+        channel.send(&partial, &mut live).await;
+
+        assert_eq!(fake.methods(), vec!["sendMessage".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_partial_that_cannot_be_deleted_is_only_logged() {
+        // The rich message has already been delivered, so a failed cleanup is
+        // cosmetic and must not be reported as a failure.
+        let fake = FakeTelegram::start(vec![
+            (
+                "sendRichMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":1101}}"#,
+            ),
+            (
+                "deleteMessage",
+                "400",
+                r#"{"ok":false,"error_code":400,"description":"message to delete not found"}"#,
+            ),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+        let mut live = LiveStreams::default();
+        live.remember(Some("s1".into()), "4242".into(), 999);
+
+        let mut final_msg = stream("s1");
+        final_msg.partial = false;
+        final_msg.content = "| Tool |\n|---|---|\n| read_file |".into();
+        channel.finish_as_rich(&final_msg, &mut live).await;
+
+        assert!(fake.methods().contains(&"deleteMessage".to_string()));
+    }
 }
