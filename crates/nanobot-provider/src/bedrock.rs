@@ -99,6 +99,13 @@ pub struct BedrockProvider {
     client: reqwest::Client,
     /// Deadline for the gap between two event-stream chunks.
     chunk_timeout: std::time::Duration,
+    /// Overrides the regional endpoint.
+    ///
+    /// `providers.bedrock.apiBase` is a documented config key that every other
+    /// provider honours, and it was silently ignored here. It is what makes a
+    /// VPC endpoint or a local Bedrock-compatible mock reachable, and a config
+    /// key that parses but does nothing is worse than one that is absent.
+    api_base: Option<String>,
 }
 
 impl BedrockProvider {
@@ -129,11 +136,30 @@ impl BedrockProvider {
             auth: auth.credentials,
             client: build_client(timeout)?,
             chunk_timeout: crate::http::DEFAULT_CHUNK_TIMEOUT,
+            api_base: config
+                .base
+                .api_base
+                .clone()
+                .filter(|base| !base.trim().is_empty())
+                .map(|base| base.trim_end_matches('/').to_string()),
         })
     }
 
     fn host(&self) -> String {
         endpoint_host(&self.region)
+    }
+
+    /// The URL a Converse path is addressed at.
+    ///
+    /// The regional endpoint unless `apiBase` overrides it. The override is
+    /// honoured for the host *and* the scheme, so a local mock over plain HTTP
+    /// is reachable -- which is also the only way these paths can be tested
+    /// without an AWS account.
+    fn url(&self, path: &str) -> String {
+        match &self.api_base {
+            Some(base) => format!("{base}{path}"),
+            None => format!("https://{}{path}", self.host()),
+        }
     }
 
     /// The Converse path for a model.
@@ -207,9 +233,10 @@ impl BedrockProvider {
             &self.auth,
         );
 
+        let url = self.url(path);
         let mut request = self
             .client
-            .post(format!("https://{host}{path}"))
+            .post(url.as_str())
             .header("content-type", "application/json")
             .header("x-amz-date", &signed.amz_date)
             .header("x-amz-content-sha256", &signed.content_sha256)
@@ -342,9 +369,10 @@ impl BedrockProvider {
             &self.auth,
         );
 
+        let url = self.url(&path);
         let mut request = self
             .client
-            .post(format!("https://{host}{path}"))
+            .post(url.as_str())
             .header("content-type", "application/json")
             .header("x-amz-date", &signed.amz_date)
             .header("x-amz-content-sha256", &signed.content_sha256)
@@ -1035,7 +1063,442 @@ mod tests {
             },
             client: build_client(5.0).unwrap(),
             chunk_timeout: std::time::Duration::from_secs(5),
+            api_base: None,
         }
+    }
+
+    /// A provider pointed at `base`, for tests that need a real HTTP peer.
+    fn provider_at(base: &str) -> BedrockProvider {
+        BedrockProvider {
+            api_base: Some(base.to_string()),
+            ..test_provider()
+        }
+    }
+
+    /// Encodes one AWS event-stream frame.
+    ///
+    /// The decoder exists but there was no encoder, so the streaming path could
+    /// not be exercised at all. The format: a 12-byte prelude (total length,
+    /// headers length, prelude CRC), a header block, the JSON payload, and a
+    /// trailing CRC over everything before it.
+    fn event_stream_frame(event_type: &str, payload: &Value) -> Vec<u8> {
+        // One header: `:event-type`, type 7 (UTF-8 string with a 2-byte length).
+        // The *name* is fixed; the event type is the value.
+        const NAME: &str = ":event-type";
+        let mut headers = Vec::new();
+        headers.push(NAME.len() as u8);
+        headers.extend_from_slice(NAME.as_bytes());
+        headers.push(7);
+        headers.extend_from_slice(&(event_type.len() as u16).to_be_bytes());
+        headers.extend_from_slice(event_type.as_bytes());
+
+        let body = payload.to_string().into_bytes();
+        let total_length = 12 + headers.len() + body.len() + 4;
+
+        let mut out = Vec::with_capacity(total_length);
+        out.extend_from_slice(&(total_length as u32).to_be_bytes());
+        out.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+        let prelude_crc = crate::eventstream::crc32(&out[..8]);
+        out.extend_from_slice(&prelude_crc.to_be_bytes());
+        out.extend_from_slice(&headers);
+        out.extend_from_slice(&body);
+        let message_crc = crate::eventstream::crc32(&out);
+        out.extend_from_slice(&message_crc.to_be_bytes());
+        out
+    }
+
+    /// A server that answers with one canned body, for the HTTP paths.
+    ///
+    /// The Bedrock endpoint is normally `bedrock-runtime.<region>.amazonaws.com`,
+    /// which a test cannot reach. `apiBase` overrides it, which is both why that
+    /// config key now works and why these paths are testable at all.
+    ///
+    /// Path-aware, because the adapter asks two different routes: the streaming
+    /// one and the buffered one. A server that answered both with the same body
+    /// would make the 404 fallback untestable and quietly turn every test into
+    /// the streaming path.
+    async fn spawn_server(status: u16, body: &'static str) -> String {
+        spawn_routed_server(status, body, body).await
+    }
+
+    /// A server that answers `/converse-stream` with `stream_body` and
+    /// `/converse` with `buffered_body`, recording the request headers.
+    async fn spawn_routed_server(
+        stream_status: u16,
+        stream_body: &'static str,
+        buffered_body: &'static str,
+    ) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut buf = [0u8; 8192];
+                let read = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..read]).to_string();
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let (status, body) = if path.ends_with("converse-stream") {
+                    (stream_status.to_string(), stream_body)
+                } else {
+                    ("200".to_string(), buffered_body)
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+                let _ = socket.flush().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    fn request() -> CompletionRequest {
+        CompletionRequest {
+            model: "m".into(),
+            messages: vec![Message::user("hello")],
+            tools: Vec::new(),
+            settings: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_body_carries_the_system_prompt_as_a_block_list() {
+        // Converse takes `system` as an array of blocks, not a bare string. A
+        // string is rejected outright.
+        let mut req = request();
+        req.messages.insert(0, Message::system("be brief"));
+        let body = BedrockProvider::build_body(&req);
+        assert_eq!(body["system"], json!([{ "text": "be brief" }]));
+    }
+
+    #[test]
+    fn several_system_messages_are_joined() {
+        let mut req = request();
+        req.messages.insert(0, Message::system("one"));
+        req.messages.insert(1, Message::system("two"));
+        let body = BedrockProvider::build_body(&req);
+        assert_eq!(body["system"], json!([{ "text": "one\n\ntwo" }]));
+    }
+
+    #[test]
+    fn no_system_message_means_no_system_key() {
+        // An empty array is not the same as absent.
+        let body = BedrockProvider::build_body(&request());
+        assert!(body.get("system").is_none());
+    }
+
+    #[test]
+    fn the_token_cap_is_nested_under_inference_config() {
+        let mut req = request();
+        req.settings.max_tokens = Some(1234);
+        let body = BedrockProvider::build_body(&req);
+        assert_eq!(body["inferenceConfig"]["maxTokens"], 1234);
+    }
+
+    #[test]
+    fn the_token_cap_defaults_when_unset() {
+        let body = BedrockProvider::build_body(&request());
+        assert_eq!(body["inferenceConfig"]["maxTokens"], 8192);
+    }
+
+    #[test]
+    fn temperature_is_omitted_when_unset() {
+        // `GenerationSettings::default()` sets a temperature, so "unset" means
+        // the caller explicitly cleared it.
+        let mut req = request();
+        req.settings.temperature = None;
+        let body = BedrockProvider::build_body(&req);
+        assert!(
+            body["inferenceConfig"].get("temperature").is_none(),
+            "an explicit null would be sent to AWS"
+        );
+    }
+
+    #[test]
+    fn temperature_is_included_when_set() {
+        let mut req = request();
+        req.settings.temperature = Some(0.25);
+        let body = BedrockProvider::build_body(&req);
+        assert_eq!(body["inferenceConfig"]["temperature"], 0.25);
+    }
+
+    #[test]
+    fn tools_nest_their_choice_inside_the_tool_config() {
+        // `toolChoice` lives inside `toolConfig` here, not beside it, and takes
+        // the Converse object form rather than a bare string.
+        let mut req = request();
+        req.tools = vec![crate::ToolDefinition {
+            name: "read_file".into(),
+            description: "reads".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+        }];
+        let body = BedrockProvider::build_body(&req);
+        assert_eq!(body["toolConfig"]["toolChoice"], json!({ "auto": {} }));
+        assert_eq!(
+            body["toolConfig"]["tools"][0]["toolSpec"]["name"],
+            "read_file"
+        );
+    }
+
+    #[test]
+    fn no_tools_means_no_tool_config() {
+        let body = BedrockProvider::build_body(&req());
+        assert!(body.get("toolConfig").is_none());
+    }
+
+    fn req() -> CompletionRequest {
+        request()
+    }
+
+    #[test]
+    fn the_test_encoder_agrees_with_the_decoder() {
+        // Without this the streaming tests would fail for reasons that look
+        // like adapter bugs. The encoder is new code, so it is checked against
+        // the decoder it has to satisfy.
+        let mut decoder = crate::eventstream::EventStreamDecoder::new();
+        let bytes = event_stream_frame(
+            "contentBlockDelta",
+            &json!({ "contentBlockIndex": 0, "delta": { "text": "hi" } }),
+        );
+        let frames = decoder.push(&bytes);
+
+        match frames.as_slice() {
+            [Ok(frame)] => {
+                assert_eq!(frame.event_type, "contentBlockDelta");
+                assert_eq!(frame.payload["delta"]["text"], "hi");
+            }
+            other => panic!("the frame did not decode: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_buffered_converse_returns_the_models_text() {
+        // A 404 on the streaming route means the deployment predates
+        // `ConverseStream`, so the buffered route is the right answer. This is
+        // also the only path that reaches the buffered parser.
+        let base = spawn_routed_server(
+            404,
+            r#"{"message":"no such stream route"}"#,
+            r#"{"output":{"message":{"role":"assistant","content":[{"type":"text","text":"hi there"}]}},"stopReason":"end_turn"}"#,
+        )
+        .await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        // The streaming route 404s, so the adapter falls back to the buffered
+        // one, which answers with a plain Converse body.
+        let completion = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect("converse");
+
+        assert_eq!(completion.text, "hi there");
+        assert_eq!(completion.stop_reason, StopReason::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_streamed_converse_is_folded_into_a_completion() {
+        // The real streaming path, over a real event-stream body.
+        let frames = [
+            event_stream_frame(
+                "contentBlockDelta",
+                &json!({ "contentBlockIndex": 0, "delta": { "text": "hi there" } }),
+            ),
+            event_stream_frame("messageStop", &json!({ "stopReason": "end_turn" })),
+        ];
+        let base = spawn_event_stream_server(frames.to_vec()).await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect("converse");
+
+        assert_eq!(completion.text, "hi there");
+        assert_eq!(completion.stop_reason, StopReason::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_streamed_tool_use_is_folded_into_a_tool_call() {
+        // Tool arguments arrive as JSON fragments in the stream, exactly as they
+        // do in the OpenAI-shaped protocols.
+        let frames = [
+            event_stream_frame(
+                "contentBlockStart",
+                &json!({
+                    "contentBlockIndex": 0,
+                    "start": { "toolUse": { "toolUseId": "tool_1", "name": "read_file" } }
+                }),
+            ),
+            event_stream_frame(
+                "contentBlockDelta",
+                &json!({
+                    "contentBlockIndex": 0,
+                    "delta": { "toolUse": { "input": "{\"path\":\"a.txt\"}" } }
+                }),
+            ),
+            event_stream_frame("messageStop", &json!({ "stopReason": "tool_use" })),
+        ];
+        let base = spawn_event_stream_server(frames.to_vec()).await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect("converse");
+
+        assert_eq!(completion.tool_calls.len(), 1);
+        assert_eq!(completion.tool_calls[0].name, "read_file");
+        assert_eq!(completion.tool_calls[0].arguments["path"], "a.txt");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reasoning_delta_is_not_the_answer() {
+        // Thinking is not the reply. Mixing the two would put the model's
+        // scratch work in the chat as though it were the answer.
+        let frames = [
+            event_stream_frame(
+                "contentBlockDelta",
+                &json!({
+                    "contentBlockIndex": 0,
+                    "delta": { "reasoningContent": { "text": "thinking" } }
+                }),
+            ),
+            event_stream_frame(
+                "contentBlockDelta",
+                &json!({ "contentBlockIndex": 0, "delta": { "text": "answer" } }),
+            ),
+            event_stream_frame("messageStop", &json!({ "stopReason": "end_turn" })),
+        ];
+        let base = spawn_event_stream_server(frames.to_vec()).await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect("converse");
+
+        assert_eq!(completion.text, "answer");
+        assert!(completion.reasoning.contains("thinking"));
+    }
+
+    /// A server that answers with AWS event-stream bytes.
+    async fn spawn_event_stream_server(frames: Vec<Vec<u8>>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let body: Vec<u8> = frames.concat();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.amazon.eventstream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let _ = socket.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn a_converse_error_is_reported_with_its_status() {
+        let base = spawn_server(400, r#"{"message":"bad model"}"#).await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(
+            matches!(err, ProviderError::Http { status: 400, .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_is_reported_rather_than_hanging() {
+        let provider = provider_at("http://127.0.0.1:1");
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Transport(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn the_request_is_signed() {
+        // The whole point of the hand-rolled signer. An unsigned request to
+        // Bedrock is a 403, and a request signed for the wrong path is also a
+        // 403 -- so the headers have to be right, not merely present.
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let recorder = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let read = socket.read(&mut buf).await.unwrap_or(0);
+            *recorder.lock().unwrap() = String::from_utf8_lossy(&buf[..read]).to_string();
+            let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"ok"}]}}}"#;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+
+        let provider = provider_at(&format!("http://{addr}"));
+        let mut sink = crate::TextCollector::default();
+        let _ = provider.complete(&request(), &mut sink).await;
+
+        let head = seen.lock().unwrap().clone();
+        let lower = head.to_lowercase();
+        assert!(
+            lower.contains("authorization: aws4-hmac-sha256"),
+            "the request was not signed: {head}"
+        );
+        assert!(
+            lower.contains("x-amz-content-sha256:"),
+            "the content hash was not sent: {head}"
+        );
+        assert!(
+            lower.contains("x-amz-date:"),
+            "the request date was not sent: {head}"
+        );
     }
 
     #[test]

@@ -252,7 +252,12 @@ fn decode_headers(mut bytes: &[u8]) -> Option<String> {
 /// zlib's and Python's `binascii.crc32`.
 ///
 /// Implemented with a table because it runs per byte of every frame.
-fn crc32(bytes: &[u8]) -> u32 {
+/// Computes the CRC-32 used by the AWS event-stream framing.
+///
+/// Standard CRC-32 (the same polynomial botocore uses), not CRC-32C. The
+/// decoder checks it, so a frame built with the wrong variant is rejected --
+/// which is why this is public: the test encoder has to agree with it.
+pub fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for byte in bytes {
         crc ^= u32::from(*byte);

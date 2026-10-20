@@ -298,7 +298,7 @@ fn usage_from_openai(value: Option<&Value>) -> LlmUsage {
 /// A provider emits `tool_calls[i]` deltas where `index` identifies the call;
 /// `id` and `function.name` usually arrive only in the first fragment, and the
 /// arguments arrive as JSON string fragments that must be concatenated in order.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct PartialToolCall {
     id: String,
     name: String,
@@ -600,9 +600,244 @@ fn classify_send_error(err: &reqwest::Error) -> ProviderError {
 }
 
 #[cfg(test)]
+/// A sink that records the text it was given.
 mod tests {
     use super::*;
     use crate::{NullSink, TextCollector};
+    fn fresh() -> (
+        String,
+        String,
+        Vec<PartialToolCall>,
+        LlmUsage,
+        StopReason,
+        TextCollector,
+    ) {
+        (
+            String::new(),
+            String::new(),
+            Vec::new(),
+            LlmUsage::default(),
+            StopReason::EndTurn,
+            TextCollector::default(),
+        )
+    }
+
+    #[test]
+    fn a_text_delta_is_collected_and_forwarded() {
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"choices":[{"delta":{"content":"Hello"}}]}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert_eq!(c, "Hello");
+        assert_eq!(sink.text, "Hello");
+    }
+
+    #[test]
+    fn a_finish_reason_becomes_the_stop_reason() {
+        for (reason, want) in [
+            ("stop", StopReason::EndTurn),
+            ("tool_calls", StopReason::ToolUse),
+            ("length", StopReason::MaxTokens),
+        ] {
+            let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+            let frame = format!(r#"{{"choices":[{{"delta":{{}},"finish_reason":"{reason}"}}]}}"#);
+            apply_frame(&frame, &mut c, &mut r, &mut p, &mut u, &mut s, &mut sink).expect("frame");
+            assert_eq!(s, want, "finish_reason {reason}");
+        }
+    }
+
+    #[test]
+    fn an_error_inside_a_200_stream_is_an_error() {
+        // NVIDIA NIM answers a rate-limited request with a 200 and an `error`
+        // object in the body. A client that only checks the status reports a
+        // successful, empty turn.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        let err = apply_frame(
+            r#"{"error":{"message":"Rate limit exceeded","code":500}}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect_err("must be an error");
+        assert!(
+            matches!(err, ProviderError::Http { status: 500, .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn an_unparsable_frame_is_skipped_rather_than_fatal() {
+        // Providers emit keep-alive comments mid-stream. Aborting the turn on
+        // one would lose the answer.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            ": keep-alive",
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("a comment frame is not an error");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn usage_in_a_frame_updates_the_counters() {
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert_eq!(u.input_tokens, 11);
+        assert_eq!(u.output_tokens, 7);
+    }
+
+    #[test]
+    fn a_null_usage_leaves_the_counters_alone() {
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"usage":null,"choices":[{"delta":{"content":"x"}}]}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert_eq!(u.input_tokens, 0);
+        assert_eq!(c, "x");
+    }
+
+    #[test]
+    fn a_frame_without_choices_is_ignored() {
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame("{}", &mut c, &mut r, &mut p, &mut u, &mut s, &mut sink).expect("frame");
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn reasoning_arrives_under_either_name() {
+        // Gateways disagree on the key. Losing thinking output is survivable;
+        // losing the answer because of it is not.
+        for key in ["reasoning", "reasoning_content"] {
+            let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+            let frame = format!(r#"{{"choices":[{{"delta":{{"{key}":"thinking"}}}}]}}"#);
+            apply_frame(&frame, &mut c, &mut r, &mut p, &mut u, &mut s, &mut sink).expect("frame");
+            assert_eq!(r, "thinking", "key {key}");
+            assert!(c.is_empty(), "reasoning must not become the answer");
+        }
+    }
+
+    #[test]
+    fn tool_call_fragments_are_accumulated_by_index() {
+        // A tool call arrives as fragments: the id and name once, then the
+        // arguments as JSON string pieces that must be concatenated in order.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        for frame in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"pa"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\":\"a.txt\"}"}}]}}]}"#,
+        ] {
+            apply_frame(frame, &mut c, &mut r, &mut p, &mut u, &mut s, &mut sink).expect("frame");
+        }
+        assert_eq!(p.len(), 1);
+        let call = p[0].clone().finish();
+        assert_eq!(call.id, "call_1");
+        assert_eq!(call.name, "read_file");
+        assert_eq!(
+            call.arguments,
+            json!({"path": "a.txt"}),
+            "the argument fragments were not concatenated in order"
+        );
+    }
+
+    #[test]
+    fn two_tool_calls_keep_their_own_arguments() {
+        // The index is what separates them. Collapsing them would send the
+        // arguments of one call to the other.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        for frame in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"two","arguments":"{}"}}]}}]}"#,
+        ] {
+            apply_frame(frame, &mut c, &mut r, &mut p, &mut u, &mut s, &mut sink).expect("frame");
+        }
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].clone().finish().name, "one");
+        assert_eq!(p[1].clone().finish().name, "two");
+    }
+
+    #[test]
+    fn malformed_tool_arguments_become_an_empty_object() {
+        // A model that emits broken JSON must not abort the turn: the registry
+        // reports the problem back to the model so it can retry.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"t","arguments":"{not json"}}]}}]}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert_eq!(p[0].clone().finish().arguments, json!({}));
+    }
+
+    #[test]
+    fn empty_tool_arguments_become_an_empty_object() {
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"t","arguments":""}}]}}]}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert_eq!(p[0].clone().finish().arguments, json!({}));
+    }
+
+    #[test]
+    fn an_empty_text_delta_is_not_forwarded() {
+        // A blank delta is noise, and forwarding it makes the channel think
+        // there is something new to show.
+        let (mut c, mut r, mut p, mut u, mut s, mut sink) = fresh();
+        apply_frame(
+            r#"{"choices":[{"delta":{"content":""}}]}"#,
+            &mut c,
+            &mut r,
+            &mut p,
+            &mut u,
+            &mut s,
+            &mut sink,
+        )
+        .expect("frame");
+        assert!(c.is_empty());
+        assert!(sink.text.is_empty());
+    }
+
     use nanobot_types::{Message, Role};
     use std::sync::Arc;
 
