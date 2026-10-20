@@ -599,4 +599,96 @@ mod rich_tests {
         assert_eq!(RICH_MAX_LEN, 32_768);
         assert_eq!(PLAIN_LIMIT, 4096);
     }
+    #[test]
+    fn a_long_line_is_cut_rather_than_dropped() {
+        // A single line longer than the limit has to be cut somewhere. Cutting
+        // is better than dropping: the user would lose the whole reply.
+        let line = "x".repeat(250);
+        let chunks = split_for_telegram(&line, 100);
+        assert_eq!(chunks.len(), 3, "{chunks:?}");
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= 100, "a chunk was too long");
+        }
+        assert_eq!(chunks.concat(), line, "characters were lost in the cut");
+    }
+
+    #[test]
+    fn two_lines_that_together_exceed_the_limit_become_two_chunks() {
+        // Two short lines that together are over the limit become two chunks.
+        let text = "aaaa\nbbbb";
+        let chunks = split_for_telegram(text, 6);
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        // The line separator stays with its line, so the chunks reassemble exactly.
+        assert_eq!(chunks[0], "aaaa\n");
+    }
+
+    #[test]
+    fn a_reply_exactly_at_the_limit_is_not_split() {
+        let text = "x".repeat(100);
+        let chunks = split_for_telegram(&text, 100);
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
+        assert_eq!(chunks[0], text);
+    }
+
+    #[test]
+    fn trailing_text_is_not_lost_when_the_reply_is_split() {
+        let text = format!("{}\n{}", "a".repeat(120), "tail");
+        let chunks = split_for_telegram(&text, 100);
+        assert!(chunks.len() >= 2, "{chunks:?}");
+        assert!(
+            chunks.last().unwrap().contains("tail"),
+            "the tail was lost: {chunks:?}"
+        );
+    }
+
+    #[test]
+    fn a_word_longer_than_the_limit_is_broken_by_character() {
+        // A URL or a base64 blob is one word with no spaces. It has to be cut
+        // by character, or the reply is lost entirely.
+        let word = "y".repeat(250);
+        let chunks = split_for_telegram(&word, 100);
+        assert_eq!(chunks.len(), 3, "{chunks:?}");
+        assert_eq!(chunks.concat(), word);
+    }
+
+    #[test]
+    fn a_redacted_url_keeps_the_method_path() {
+        // The path is what makes the log diagnosable; only the token goes.
+        let redacted = redact("https://api.telegram.org/bot123456:ABCDEF/getUpdates?x=1");
+        assert!(!redacted.contains("123456"), "{redacted}");
+        assert!(!redacted.contains("ABCDEF"), "{redacted}");
+        assert!(redacted.contains("/getUpdates"), "{redacted}");
+    }
+
+    #[test]
+    fn a_url_with_a_token_and_nothing_after_it_is_redacted() {
+        let redacted = redact("https://api.telegram.org/bot123456:ABCDEF");
+        assert!(!redacted.contains("123456"), "{redacted}");
+        assert!(!redacted.contains("ABCDEF"), "{redacted}");
+    }
+
+    #[test]
+    fn a_url_with_no_token_is_left_alone() {
+        let url = "https://api.telegram.org/getMe";
+        assert_eq!(redact(url), url);
+    }
+
+    #[test]
+    fn a_forum_thread_id_is_sent_when_the_metadata_carries_one() {
+        // A Telegram forum topic is addressed by the thread id, without it the
+        // reply lands in the main chat instead of the topic.
+        let mut message = OutboundMessage::text("telegram", "4242", "hi");
+        message
+            .metadata
+            .insert("message_thread_id".to_string(), serde_json::json!(77));
+        let body = send_request_body(&message, None);
+        assert_eq!(body["message_thread_id"], 77);
+    }
+
+    #[test]
+    fn no_thread_id_is_sent_when_there_is_none() {
+        let message = OutboundMessage::text("telegram", "4242", "hi");
+        let body = send_request_body(&message, None);
+        assert!(body.get("message_thread_id").is_none());
+    }
 }

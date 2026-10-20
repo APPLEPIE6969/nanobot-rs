@@ -302,4 +302,55 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn the_read_tool_describes_itself() {
+        // The description is what the model reads to decide whether to call the
+        // tool.
+        let tools = tools();
+        let tool = by_name(&tools, "read_file");
+        assert!(!tool.description().is_empty());
+        assert!(tool.description().contains("workspace"));
+    }
+
+    #[test]
+    fn the_read_schema_requires_a_path() {
+        let tools = tools();
+        let schema = by_name(&tools, "read_file").parameters().clone();
+        assert_eq!(schema["type"], "object");
+        let required = schema["required"].as_array().expect("required list");
+        assert!(required.contains(&serde_json::json!("path")));
+        assert_eq!(schema["additionalProperties"], false);
+    }
+
+    #[test]
+    fn the_list_tool_describes_itself() {
+        let tools = tools();
+        let tool = by_name(&tools, "list_dir");
+        assert!(!tool.description().is_empty());
+    }
+
+    #[test]
+    fn the_list_schema_takes_an_optional_path() {
+        // Listing the workspace root is the common case, so the path is
+        // optional rather than required.
+        let tools = tools();
+        let schema = by_name(&tools, "list_dir").parameters().clone();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert!(
+            schema.get("required").is_none(),
+            "list_dir should not require a path"
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_is_refused_by_the_resolver() {
+        // std::env::temp_dir() is absolute on every platform. A hard-coded
+        // /absolute is not: on Windows a leading slash is not a root, and the
+        // test would pass there for the wrong reason.
+        let root = std::path::Path::new("/tmp/workspace-root");
+        let absolute = std::env::temp_dir().join("outside.txt");
+        let err = resolve_in(root, &absolute.to_string_lossy()).expect_err("must be refused");
+        assert!(err.contains("relative to the workspace"), "{err}");
+    }
 }
