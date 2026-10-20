@@ -41,6 +41,28 @@ impl TelegramConfig {
     /// Fails when no token is configured. A channel with no token must not
     /// start and then silently discard every message.
     pub fn from_config(config: &nanobot_config::Config) -> Result<Self, TelegramError> {
+        // The environment is read here and passed in, so the logic below can be
+        // tested without touching the process environment -- which is `unsafe` in
+        // Rust 2024 and racy under a parallel test runner.
+        Self::from_parts(
+            config,
+            std::env::var("TELEGRAM_BOT_TOKEN").ok(),
+            std::env::var("TELEGRAM_BASE_URL").ok(),
+            std::env::var("TELEGRAM_ACCOUNT_ID").ok(),
+        )
+    }
+
+    /// Builds the configuration from already-read values.
+    ///
+    /// Split from [`TelegramConfig::from_config`] so the rules can be tested
+    /// without mutating the process environment, which is `unsafe` in Rust 2024
+    /// and racy when tests run in parallel.
+    fn from_parts(
+        config: &nanobot_config::Config,
+        token_env: Option<String>,
+        base_url_env: Option<String>,
+        account_id_env: Option<String>,
+    ) -> Result<Self, TelegramError> {
         let section = config.channels.channel_section("telegram");
         let from_json = |key: &str| -> Option<String> {
             section
@@ -50,8 +72,7 @@ impl TelegramConfig {
         };
         // Env first: a token on disk is a credential at rest, and the env is
         // the better place for one.
-        let token = std::env::var("TELEGRAM_BOT_TOKEN")
-            .ok()
+        let token = token_env
             .filter(|t| !t.trim().is_empty())
             .or_else(|| from_json("botToken"))
             .or_else(|| from_json("token"))
@@ -61,8 +82,7 @@ impl TelegramConfig {
                         .into(),
                 )
             })?;
-        let base_url = std::env::var("TELEGRAM_BASE_URL")
-            .ok()
+        let base_url = base_url_env
             .filter(|u| !u.trim().is_empty())
             .or_else(|| from_json("baseUrl"))
             .unwrap_or_else(|| "https://api.telegram.org".into());
@@ -80,7 +100,7 @@ impl TelegramConfig {
 
         // Env alongside config, so the owner can pin themselves without putting
         // an identifier in a config file that gets copied around.
-        if let Ok(id) = std::env::var("TELEGRAM_ACCOUNT_ID") {
+        if let Some(id) = account_id_env {
             let id = id.trim();
             if !id.is_empty() && !allowed_users.iter().any(|existing| existing == id) {
                 allowed_users.push(id.to_string());
@@ -533,6 +553,150 @@ pub fn should_start(config: &nanobot_config::Config) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config with a telegram section, for the settings rules.
+    fn config_with(section: serde_json::Value) -> nanobot_config::Config {
+        let mut config = nanobot_config::Config::default();
+        config
+            .channels
+            .extra
+            .insert("telegram".to_string(), section);
+        config
+    }
+
+    #[test]
+    fn a_token_is_required() {
+        // A channel with no token must not start and then silently discard
+        // every message.
+        let config = config_with(serde_json::json!({}));
+        let err = TelegramConfig::from_parts(&config, None, None, None).expect_err("must fail");
+        assert!(
+            err.to_string().contains("no telegram bot token"),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn the_token_comes_from_the_environment_first() {
+        // A token on disk is a credential at rest; the env is the better place.
+        let config = config_with(serde_json::json!({ "botToken": "from-config" }));
+        let settings = TelegramConfig::from_parts(&config, Some("from-env".into()), None, None)
+            .expect("must build");
+        assert_eq!(settings.token, "from-env");
+    }
+
+    #[test]
+    fn a_blank_environment_token_falls_through_to_the_config() {
+        let config = config_with(serde_json::json!({ "botToken": "from-config" }));
+        let settings = TelegramConfig::from_parts(&config, Some("   ".into()), None, None)
+            .expect("must build");
+        assert_eq!(settings.token, "from-config");
+    }
+
+    #[test]
+    fn a_config_token_is_accepted_under_either_name() {
+        for key in ["botToken", "token"] {
+            let config = config_with(serde_json::json!({ key: "from-config" }));
+            let settings =
+                TelegramConfig::from_parts(&config, None, None, None).expect("must build");
+            assert_eq!(settings.token, "from-config", "key {key}");
+        }
+    }
+
+    #[test]
+    fn the_base_url_comes_from_the_environment_first() {
+        let config = config_with(serde_json::json!({ "baseUrl": "https://from-config" }));
+        let settings = TelegramConfig::from_parts(
+            &config,
+            Some("t".into()),
+            Some("https://from-env".into()),
+            None,
+        )
+        .expect("must build");
+        assert_eq!(settings.base_url, "https://from-env");
+    }
+
+    #[test]
+    fn a_blank_base_url_falls_through_to_the_config() {
+        let config = config_with(serde_json::json!({ "baseUrl": "https://from-config" }));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), Some("  ".into()), None)
+                .expect("must build");
+        assert_eq!(settings.base_url, "https://from-config");
+    }
+
+    #[test]
+    fn the_default_base_url_is_the_public_api() {
+        let config = config_with(serde_json::json!({}));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, None).expect("must build");
+        assert_eq!(settings.base_url, "https://api.telegram.org");
+    }
+
+    #[test]
+    fn a_trailing_slash_is_stripped_from_the_base_url() {
+        // Otherwise the request URL ends up with a double slash.
+        let config = config_with(serde_json::json!({}));
+        let settings = TelegramConfig::from_parts(
+            &config,
+            Some("t".into()),
+            Some("https://example.invalid/".into()),
+            None,
+        )
+        .expect("must build");
+        assert_eq!(settings.base_url, "https://example.invalid");
+    }
+
+    #[test]
+    fn the_allow_list_comes_from_the_config() {
+        let config = config_with(serde_json::json!({ "allowedUsers": ["111", "222"] }));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, None).expect("must build");
+        assert_eq!(
+            settings.allowed_users,
+            vec!["111".to_string(), "222".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_account_id_is_added_to_the_allow_list() {
+        // So the owner can pin themselves without putting an identifier in a
+        // config file that gets copied around.
+        let config = config_with(serde_json::json!({ "allowedUsers": ["111"] }));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, Some("222".into()))
+                .expect("must build");
+        assert_eq!(
+            settings.allowed_users,
+            vec!["111".to_string(), "222".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_account_id_is_not_added_twice() {
+        let config = config_with(serde_json::json!({ "allowedUsers": ["222"] }));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, Some("222".into()))
+                .expect("must build");
+        assert_eq!(settings.allowed_users, vec!["222".to_string()]);
+    }
+
+    #[test]
+    fn a_blank_account_id_is_ignored() {
+        let config = config_with(serde_json::json!({}));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, Some("   ".into()))
+                .expect("must build");
+        assert!(settings.allowed_users.is_empty());
+    }
+
+    #[test]
+    fn a_non_string_allow_list_entry_is_ignored() {
+        let config = config_with(serde_json::json!({ "allowedUsers": ["111", 222] }));
+        let settings =
+            TelegramConfig::from_parts(&config, Some("t".into()), None, None).expect("must build");
+        assert_eq!(settings.allowed_users, vec!["111".to_string()]);
+    }
 
     /// A real HTTP server standing in for the Telegram Bot API.
     ///
