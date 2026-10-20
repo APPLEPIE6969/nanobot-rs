@@ -16,6 +16,42 @@ than guessed at.
 
 ---
 
+## 12-10-2026 - Fix the three failures CI found, and update six vulnerable dependencies
+
+The first CI run failed, which is what it is for. Three separate problems, and
+one of them is a real vulnerability.
+
+**Six advisories in the dependency tree.** `rustls` 0.23.45 (four advisories,
+including plaintext application data sent to the outer server after an ECH
+rejection), `rustls-webpki` 0.103.15 (CVE-2026-111943, distrusted emSign
+intermediates) and `webpki-roots` 1.0.9 (the root that allows it). All three
+have patched releases; the lockfile is updated to rustls 0.23.46, rustls-webpki
+0.103.16 and webpki-roots 1.0.10.
+
+**The secret scan matched itself.** The machine-path check greps for `C:\Users\`
+and `/home/...`, and the workflow file contains both -- in a comment explaining
+why they are checked, and in the grep command itself. The job failed on its own
+source and the failure read like a committed path. The workflow is now excluded
+from that check, with a comment saying why, because the next person to add a
+pattern to the file would hit the same thing.
+
+**Two tests only passed on Windows.** `an_absolute_path_is_refused` and
+`an_absolute_write_path_is_refused` used `C:\Windows\...` and assumed it was
+absolute everywhere. On Linux that is a relative filename containing a
+backslash, so the tool correctly resolved it inside the workspace and the test
+failed. The code was right: `Path::is_absolute()` is platform-native, and
+refusing any string that looks absolute on another platform would break
+legitimate relative paths. The tests now use `std::env::temp_dir()`, which is
+absolute on every platform, and a new test asserts that a foreign-platform path
+cannot escape the workspace either.
+
+Also gave the audit job `checks: write`. It was publishing a check run and
+failing at the very end with "Resource not accessible by integration" -- after
+the audit had already run and reported its findings. The job went red for a
+reason unrelated to the vulnerabilities.
+
+fmt, clippy -D warnings, build clean; 611 tests pass.
+
 ## 12-10-2026 - Message coalescing: a burst gets one reply
 
 18 queued Telegram messages produced 18 replies in about a second, because every
