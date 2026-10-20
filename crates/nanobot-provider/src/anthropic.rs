@@ -720,6 +720,529 @@ mod tests {
         provider().build_body(&req)
     }
 
+    /// A provider pointed at `base`, for the paths that need a real HTTP peer.
+    fn provider_at(base: &str) -> AnthropicProvider {
+        AnthropicProvider::new(
+            "anthropic",
+            Some(base),
+            ProviderConfig {
+                api_key: Some("sk-ant-test-not-real".into()),
+                ..Default::default()
+            },
+            30.0,
+        )
+        .expect("provider should build")
+    }
+
+    fn request(messages: Vec<Message>) -> CompletionRequest {
+        let mut req = CompletionRequest::simple("claude-opus-4-5", messages);
+        req.settings.max_tokens = Some(1000);
+        req
+    }
+
+    /// A server that answers with SSE frames, for the streaming paths.
+    async fn spawn_sse_server(frames: Vec<&'static str>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let mut body = String::new();
+            for frame in frames {
+                body.push_str("data: ");
+                body.push_str(frame);
+                body.push_str("\n\n");
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn the_url_carries_the_api_version() {
+        // The Messages API is versioned in the path, not in a header.
+        let provider = provider_at("https://api.anthropic.com");
+        let url = provider.messages_url();
+        assert!(url.ends_with("/v1/messages"), "{url}");
+    }
+
+    #[test]
+    fn a_base_that_already_names_the_version_is_not_doubled() {
+        let provider = provider_at("https://api.anthropic.com/v1");
+        let url = provider.messages_url();
+        assert!(url.ends_with("/v1/messages"), "{url}");
+    }
+
+    #[test]
+    fn the_system_prompt_is_a_block_with_cache_control() {
+        // A bare string is accepted by the API but cannot carry `cache_control`,
+        // and without it a long system prompt is re-billed on every turn.
+        let provider = provider_at("https://api.anthropic.com");
+        let built = provider.build_body(&request(vec![
+            Message::system("be terse"),
+            Message::user("hi"),
+        ]));
+        assert_eq!(built["system"][0]["type"], "text");
+        assert_eq!(built["system"][0]["text"], "be terse");
+        assert_eq!(built["system"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn no_system_prompt_means_no_system_key() {
+        let provider = provider_at("https://api.anthropic.com");
+        let built = provider.build_body(&request(vec![Message::user("hi")]));
+        assert!(built.get("system").is_none());
+    }
+
+    #[test]
+    fn temperature_is_included_without_thinking() {
+        let provider = provider_at("https://api.anthropic.com");
+        let mut req = request(vec![Message::user("hi")]);
+        req.settings.temperature = Some(0.3);
+        let built = provider.build_body(&req);
+        assert_eq!(built["temperature"], 0.3);
+    }
+
+    #[test]
+    fn extra_body_keys_are_merged_into_the_request() {
+        let mut config = ProviderConfig {
+            api_key: Some("sk-ant-test-not-real".into()),
+            ..Default::default()
+        };
+        config.extra_body = Some(
+            [("thinking".to_string(), json!({ "type": "enabled" }))]
+                .into_iter()
+                .collect(),
+        );
+        let provider =
+            AnthropicProvider::new("anthropic", Some("https://api.anthropic.com"), config, 30.0)
+                .expect("provider should build");
+        let built = provider.build_body(&request(vec![Message::user("hi")]));
+        assert_eq!(built["thinking"]["type"], "enabled");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_response_is_folded_into_a_completion() {
+        let base = spawn_sse_server(vec![
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":0}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello "}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"world"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+        ])
+        .await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.text, "hello world");
+        // The second usage report must not reset the input count.
+        assert_eq!(completion.usage.input_tokens, 12);
+        assert_eq!(completion.usage.output_tokens, 5);
+    }
+
+    #[tokio::test]
+    async fn a_tool_use_is_reassembled_from_its_argument_deltas() {
+        let base = spawn_sse_server(vec![
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"read_file"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"a.txt\"}"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+        ])
+        .await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("read it")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.tool_calls.len(), 1);
+        assert_eq!(completion.tool_calls[0].name, "read_file");
+        assert_eq!(completion.tool_calls[0].arguments["path"], "a.txt");
+        assert_eq!(completion.stop_reason, StopReason::ToolUse);
+    }
+
+    #[tokio::test]
+    async fn thinking_is_kept_out_of_the_reply() {
+        let base = spawn_sse_server(vec![
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"pondering"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" more"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the answer"}}"#,
+        ])
+        .await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.text, "the answer");
+        assert!(completion.reasoning.contains("pondering"));
+    }
+
+    #[tokio::test]
+    async fn a_non_2xx_response_is_reported_with_its_status() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            let payload = r#"{"error":{"message":"bad request"}}"#;
+            let head = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(payload.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        let provider = provider_at(&format!("http://{addr}"));
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(
+            matches!(err, ProviderError::Http { status: 400, .. }),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_stream_times_out_rather_than_hanging() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = socket.read(&mut buf).await;
+            // Chunked with no chunk sent: the body never ends, so the client
+            // waits on a stream that will never produce a frame.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.flush().await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let mut provider = provider_at(&format!("http://{addr}"));
+        provider.chunk_timeout = std::time::Duration::from_millis(200);
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Timeout(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_is_reported() {
+        let provider = provider_at("http://127.0.0.1:1");
+        let mut sink = crate::TextCollector::default();
+
+        let err = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect_err("must fail");
+
+        assert!(matches!(err, ProviderError::Transport(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn the_provider_reports_its_own_id() {
+        let provider = provider_at("https://api.anthropic.com");
+        assert_eq!(Provider::id(&provider), "anthropic");
+    }
+
+    #[test]
+    fn a_tool_result_only_sends_is_error_when_it_is_true() {
+        // The API defaults to false and upstream omits it.
+        let ok = block_to_anthropic(&ContentBlock::ToolResult {
+            tool_use_id: "tu_1".into(),
+            content: "fine".into(),
+            is_error: false,
+        })
+        .expect("block");
+        assert!(ok.get("is_error").is_none());
+
+        let bad = block_to_anthropic(&ContentBlock::ToolResult {
+            tool_use_id: "tu_1".into(),
+            content: "broken".into(),
+            is_error: true,
+        })
+        .expect("block");
+        assert_eq!(bad["is_error"], true);
+    }
+
+    #[test]
+    fn an_image_with_inline_data_becomes_a_base64_source() {
+        let block = block_to_anthropic(&ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: Some("aGVsbG8=".into()),
+            url: None,
+        })
+        .expect("block");
+        assert_eq!(block["source"]["type"], "base64");
+        assert_eq!(block["source"]["media_type"], "image/png");
+        assert_eq!(block["source"]["data"], "aGVsbG8=");
+    }
+
+    #[test]
+    fn an_image_with_only_a_url_becomes_a_url_source() {
+        let block = block_to_anthropic(&ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: None,
+            url: Some("https://example.invalid/a.png".into()),
+        })
+        .expect("block");
+        assert_eq!(block["source"]["type"], "url");
+        assert_eq!(block["source"]["url"], "https://example.invalid/a.png");
+    }
+
+    #[test]
+    fn an_image_with_neither_data_nor_url_is_dropped() {
+        // Sending an invalid source is worse than sending nothing.
+        let block = block_to_anthropic(&ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: None,
+            url: None,
+        });
+        assert!(block.is_none());
+    }
+
+    #[test]
+    fn a_thinking_block_is_replayed_with_its_signature() {
+        // The signature is required for the API to accept the block.
+        let block = block_to_anthropic(&ContentBlock::Thinking {
+            thinking: "pondering".into(),
+            signature: Some("sig".into()),
+        })
+        .expect("block");
+        assert_eq!(block["type"], "thinking");
+        assert_eq!(block["thinking"], "pondering");
+        assert_eq!(block["signature"], "sig");
+    }
+
+    #[test]
+    fn a_thinking_block_without_a_signature_still_converts() {
+        let block = block_to_anthropic(&ContentBlock::Thinking {
+            thinking: "pondering".into(),
+            signature: None,
+        })
+        .expect("block");
+        assert_eq!(block["signature"], "");
+    }
+
+    #[test]
+    fn a_tool_use_block_is_marked_cacheable() {
+        let block = block_to_anthropic(&ContentBlock::ToolUse {
+            id: "tu_1".into(),
+            name: "read_file".into(),
+            input: json!({ "path": "a.txt" }),
+        })
+        .expect("block");
+        assert_eq!(block["type"], "tool_use");
+        assert_eq!(block["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn a_text_only_turn_is_sent_as_a_bare_string() {
+        // The API accepts both forms; the string form is what upstream sends.
+        let turns = messages_to_anthropic(&[Message::user("hello")]);
+        assert_eq!(turns[0]["content"], "hello");
+    }
+
+    #[test]
+    fn adjacent_turns_of_different_roles_are_kept_apart() {
+        let turns = messages_to_anthropic(&[Message::user("a"), Message::assistant("b")]);
+        assert_eq!(turns.len(), 2);
+    }
+
+    #[test]
+    fn a_turn_with_no_convertible_blocks_is_dropped() {
+        let mut message = Message::user("");
+        message.content = vec![ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: None,
+            url: None,
+        }];
+        let turns = messages_to_anthropic(&[message]);
+        assert!(turns.is_empty());
+    }
+
+    #[test]
+    fn usage_from_anthropic_reads_both_sides() {
+        let usage = usage_from_anthropic(&json!({
+            "input_tokens": 9,
+            "output_tokens": 4,
+            "cache_read_input_tokens": 2
+        }));
+        assert_eq!(usage.input_tokens, 9);
+        assert_eq!(usage.output_tokens, 4);
+        assert_eq!(usage.cache_read_input_tokens, 2);
+    }
+
+    #[test]
+    fn merging_usage_leaves_absent_fields_alone() {
+        // The second report carries only the output side. Replacing wholesale
+        // would make the prompt look free.
+        let mut usage = LlmUsage {
+            input_tokens: 12,
+            ..Default::default()
+        };
+        merge_usage(&mut usage, &json!({ "output_tokens": 5 }));
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 5);
+    }
+
+    #[test]
+    fn a_stop_sequence_is_a_clean_stop_not_a_truncation() {
+        let mut state = TurnState::default();
+        let mut sink = crate::NullSink;
+        apply_event(
+            &json!({ "type": "message_delta", "delta": { "stop_reason": "stop_sequence" } }),
+            &mut state,
+            &mut sink,
+        )
+        .expect("event");
+        assert_eq!(state.stop_reason, StopReason::EndTurn);
+    }
+
+    #[test]
+    fn hitting_the_token_cap_is_distinguishable_from_a_clean_stop() {
+        let mut state = TurnState::default();
+        let mut sink = crate::NullSink;
+        apply_event(
+            &json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" } }),
+            &mut state,
+            &mut sink,
+        )
+        .expect("event");
+        assert_eq!(state.stop_reason, StopReason::MaxTokens);
+    }
+
+    #[test]
+    fn an_unknown_stop_reason_is_treated_as_a_clean_stop() {
+        let mut state = TurnState::default();
+        let mut sink = crate::NullSink;
+        apply_event(
+            &json!({ "type": "message_delta", "delta": { "stop_reason": "something_new" } }),
+            &mut state,
+            &mut sink,
+        )
+        .expect("event");
+        assert_eq!(state.stop_reason, StopReason::EndTurn);
+    }
+
+    #[test]
+    fn an_unrecognised_event_is_ignored() {
+        let mut state = TurnState::default();
+        let mut sink = crate::NullSink;
+        apply_event(&json!({ "type": "ping" }), &mut state, &mut sink).expect("event");
+        assert!(state.text.is_empty());
+    }
+
+    #[test]
+    fn an_empty_delta_adds_nothing() {
+        let mut state = TurnState::default();
+        let mut sink = crate::NullSink;
+        apply_event(
+            &json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "" } }),
+            &mut state,
+            &mut sink,
+        )
+        .expect("event");
+        assert!(state.text.is_empty());
+    }
+
+    #[test]
+    fn a_partial_block_with_no_name_is_discarded() {
+        let partial = PartialBlock {
+            id: "tu_1".into(),
+            name: String::new(),
+            json: "{}".into(),
+        };
+        assert!(partial.finish().is_none());
+    }
+
+    #[test]
+    fn a_partial_block_with_no_arguments_becomes_an_empty_object() {
+        let partial = PartialBlock {
+            id: "tu_1".into(),
+            name: "read_file".into(),
+            json: String::new(),
+        };
+        let call = partial.finish().expect("a named call is emitted");
+        assert_eq!(call.arguments, json!({}));
+    }
+
+    #[test]
+    fn a_partial_block_with_unparsable_arguments_is_discarded() {
+        let partial = PartialBlock {
+            id: "tu_1".into(),
+            name: "read_file".into(),
+            json: "{not json".into(),
+        };
+        assert!(partial.finish().is_none());
+    }
+
+    #[test]
+    fn a_partial_block_with_valid_arguments_keeps_them() {
+        let partial = PartialBlock {
+            id: "tu_1".into(),
+            name: "read_file".into(),
+            json: r#"{"path":"a.txt"}"#.into(),
+        };
+        let call = partial.finish().expect("a named call is emitted");
+        assert_eq!(call.arguments["path"], "a.txt");
+    }
+
+    #[test]
+    fn a_turn_with_a_tool_call_reports_tool_use_as_its_stop_reason() {
+        let mut state = TurnState::default();
+        state.tool_calls.push(ToolCall {
+            id: "tu_1".into(),
+            name: "read_file".into(),
+            arguments: json!({}),
+        });
+        let mut sink = crate::NullSink;
+        let completion = state.finish(&mut sink).expect("finish");
+        assert_eq!(completion.stop_reason, StopReason::ToolUse);
+    }
+
     #[test]
     fn system_prompts_leave_the_message_list() {
         let value = body(vec![Message::system("be terse"), Message::user("hi")]);
