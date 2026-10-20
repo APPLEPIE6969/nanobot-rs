@@ -680,3 +680,24 @@ The related trap, in the same family: a credential-shaped check that greps for a
 pattern will match its own source. The workflow that guards the repository
 matched itself, then matched the changelog entry describing the fix. The pattern
 is now assembled at runtime so it never appears literally in the tree.
+
+### A float bound lost its decimal point on the way to the error text
+
+`must be >= 1` where upstream says `must be >= 1.0`.
+
+`render_number` took an `f64`, and Rust's `format!("{}", 1.0)` is `1`. Python
+renders the *parsed JSON value*, so it keeps the distinction: `str(1)` is `1` and
+`str(1.0)` is `1.0`. Converting the bound to `f64` for the comparison threw
+that distinction away before the message was written.
+
+The fix renders from the JSON value rather than the float it was compared as.
+`serde_json` keeps the distinction the JSON text had, and its own `Display`
+renders a float the way Python does.
+
+Found by writing a test for the number rendering and getting the wrong answer
+from the code. The Python source was the tie-breaker: upstream renders
+`schema['minimum']` directly, so the raw value is what belongs in the message.
+
+Worth generalising: a port whose rule is "error strings are contracts" has to
+be careful about *type* fidelity, not just value fidelity. An `f64` and an
+`i64` hold the same number and render differently.
