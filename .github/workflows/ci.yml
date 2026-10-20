@@ -126,8 +126,15 @@ jobs:
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
+    permissions:
+      # The action publishes a check run. Without this it fails at the very end
+      # with "Resource not accessible by integration", after the audit itself
+      # has already run and reported its findings -- so the job goes red for a
+      # reason that has nothing to do with the vulnerabilities.
+      checks: write
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: rustsec/audit-check@v2
@@ -161,7 +168,13 @@ jobs:
           set -euo pipefail
           # A home directory is a person's name on a public page, and a
           # C:\Users\ path does not exist for anyone else.
-          if git grep -nIE 'C:\\Users\\|/home/[a-z][a-z0-9_-]*/|C:/Users/' -- . ':!*.lock'; then
+          #
+          # The workflow file is excluded because the pattern below appears in
+          # it, and the check would otherwise match its own source. That is not a
+          # hypothetical: it failed on exactly that, and the failure looked like
+          # a committed path rather than a self-match.
+          if git grep -nIE 'C:\\Users\\|/home/[a-z][a-z0-9_-]*/|C:/Users/' -- . \
+            ':!*.lock' ':!.github/workflows/*'; then
             echo "::error::a machine-specific absolute path is committed"
             exit 1
           fi

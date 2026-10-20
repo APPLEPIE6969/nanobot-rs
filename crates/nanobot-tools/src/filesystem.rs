@@ -251,12 +251,37 @@ mod tests {
 
     #[tokio::test]
     async fn an_absolute_path_is_refused() {
+        // `std::env::temp_dir()` is absolute on every platform, which a
+        // hard-coded `C:\...` is not: on Linux that is a *relative* filename
+        // containing a backslash, and refusing it would be wrong. This test
+        // passed on Windows and failed on Linux, which is the point of running
+        // the matrix.
         let t = tools();
+        let absolute = std::env::temp_dir().join("outside-the-workspace.txt");
         let result = by_name(&t, "read_file")
-            .execute(serde_json::json!({ "path": "C:\\Windows\\win.ini" }))
+            .execute(serde_json::json!({ "path": absolute.to_string_lossy() }))
             .await;
-        assert!(result.is_error);
+        assert!(result.is_error, "{absolute:?} should be refused");
         assert!(result.content.contains("relative"));
+    }
+
+    #[test]
+    fn a_path_in_another_platforms_style_does_not_escape_the_workspace() {
+        // On Linux `C:\Windows\win.ini` is one ordinary filename, so it resolves
+        // *inside* the workspace rather than being refused as absolute. What
+        // matters is that it cannot escape either way, and that the check is
+        // not a string match -- a rule that rejected any string containing a
+        // colon or a backslash would refuse legitimate relative paths.
+        let root = std::path::Path::new("/tmp/workspace-root");
+        for foreign in ["C:\\Windows\\win.ini", "C:/Windows/win.ini"] {
+            let resolved = resolve_in(root, foreign);
+            if let Ok(path) = resolved {
+                assert!(
+                    path.starts_with(root),
+                    "{foreign} escaped the workspace: {path:?}"
+                );
+            }
+        }
     }
 
     #[test]

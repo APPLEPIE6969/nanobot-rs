@@ -278,11 +278,19 @@ mod tests {
 
     #[tokio::test]
     async fn an_absolute_write_path_is_refused() {
+        // `std::env::temp_dir()` is absolute on every platform. A hard-coded
+        // `C:\...` is not: on Linux that is a relative filename containing a
+        // backslash, so refusing it would be wrong -- and this test failed on
+        // Linux while passing on Windows, which is what the CI matrix is for.
         let (_, tools) = setup();
+        let absolute = std::env::temp_dir().join("outside-the-workspace.txt");
         let result = by_name(&tools, "write_file")
-            .execute(serde_json::json!({"path": "C:\\Windows\\x.txt", "content": "x"}))
+            .execute(serde_json::json!({
+                "path": absolute.to_string_lossy(),
+                "content": "x"
+            }))
             .await;
-        assert!(result.is_error);
+        assert!(result.is_error, "{absolute:?} should be refused");
     }
 
     #[test]

@@ -639,3 +639,22 @@ Bounded at three attempts. Unbounded retries against a hard limit is worse than
 an error: the turn never completes and the user waits forever for a reply that is
 not coming. Three covers a per-second limit; a per-minute one is better solved by
 slowing the client down than by waiting it out.
+
+### A hard-coded path is only absolute on one platform
+
+`filesystem::tests::an_absolute_path_is_refused` used `C:\Windows\win.ini` and
+passed on Windows. On Linux that string is a *relative* filename containing a
+backslash, so the tool correctly resolved it inside the workspace and the test
+failed.
+
+The code was right. `Path::is_absolute()` is platform-native, and refusing any
+string that looks absolute on another platform would refuse legitimate relative
+paths -- a rule matching on a colon or a backslash would break `a:b.txt` and
+`my\file.txt` alike.
+
+`std::env::temp_dir()` is absolute everywhere, so that is what the test uses now.
+A second test covers the case the first one missed: a foreign-platform path must
+not *escape* the workspace either, whichever way the platform reads it.
+
+This is what the CI matrix is for. Both failures were invisible on the machine
+that wrote them, and both were one line each.
