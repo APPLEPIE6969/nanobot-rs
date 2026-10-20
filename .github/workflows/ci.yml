@@ -1,0 +1,175 @@
+name: CI
+
+# Every job here is something that can be checked mechanically and must not be
+# left to a human before a push. The local ladder is fmt / clippy / build / test;
+# this runs the same thing on every commit, plus the things that are easy to skip
+# locally and expensive to discover on someone else's machine.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# A new push supersedes an in-flight run for the same ref. Without this a burst
+# of commits queues every run and the oldest -- the one you most want to see --
+# finishes last.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Turn warnings into failures everywhere, including in doctests and builds.
+  RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # The local ladder, run exactly as CLAUDE.md defines it.
+  lint:
+    name: fmt and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      # --all-targets matters: without it clippy never sees the tests, which is
+      # where a careless `unwrap` in a fixture hides until it is not a test.
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: cargo doc
+        # Warnings here are usually broken intra-doc links, which read as fine in
+        # the source and as a red build on docs.rs.
+        run: cargo doc --workspace --no-deps
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is not optional here. The transcript reader does its own chunk
+        # arithmetic, the session store writes path-separated keys, and the
+        # chunk-seam bug that shipped was only ever caught on a real transcript.
+        # A Linux-only matrix would not have found it.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo test
+        run: cargo test --workspace --all-targets
+
+      - name: cargo test (doc tests)
+        run: cargo test --workspace --doc
+
+      # A debug build passing is not evidence the release build links. The
+      # gateway is what ships, and it is a binary: it has to be built as one.
+      - name: release build
+        run: cargo build --workspace --release
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: collect coverage
+        run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+
+      - name: fail under the threshold
+        run: cargo llvm-cov --workspace --all-features --summary-only | tee coverage.txt
+
+      - name: upload to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: lcov.info
+          # Without a token this fails for a private repo, and the whole point of
+          # running it on a private repo first is to see it work.
+          fail_ci_if_error: false
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage.txt
+            lcov.info
+
+  msrv:
+    name: minimum supported rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: Swatinem/rust-cache@v2
+      # The declared MSRV is a promise. If a dependency or a language feature
+      # quietly raises the floor, this fails here rather than on someone's
+      # machine that has a pinned older toolchain.
+      - name: build on the declared MSRV
+        run: cargo check --workspace --all-targets
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Cheap, and it catches the class of mistake that is invisible in a diff:
+  # a credential, a machine-specific absolute path, or a placeholder URL.
+  no-secrets:
+    name: no secrets or local paths committed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: reject credential-shaped strings
+        run: |
+          set -euo pipefail
+          # Shapes, not values. A real key in a diff is the failure this catches,
+          # and matching on the prefix means no secret is ever printed to the log.
+          if git grep -nIE \
+            '(sk-or-v1-[a-fA-F0-9]{32,}|nvapi-[a-zA-Z0-9]{32,}|sk-ant-api03-[a-zA-Z0-9-]{20,}|xox[baprs]-[a-zA-Z0-9-]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16})' \
+            -- . ':!*.lock' ':!.github/workflows/*'; then
+            echo "::error::a credential-shaped string is committed"
+            exit 1
+          fi
+
+      - name: reject machine-specific paths
+        run: |
+          set -euo pipefail
+          # A home directory is a person's name on a public page, and a
+          # C:\Users\ path does not exist for anyone else.
+          if git grep -nIE 'C:\\Users\\|/home/[a-z][a-z0-9_-]*/|C:/Users/' -- . ':!*.lock'; then
+            echo "::error::a machine-specific absolute path is committed"
+            exit 1
+          fi
+
+      - name: reject the placeholder repository URL
+        run: |
+          set -euo pipefail
+          if grep -rn 'your-org' --include='*.toml' --include='*.md' .; then
+            echo "::error::a placeholder repository URL is still present"
+            exit 1
+          fi

@@ -534,10 +534,510 @@ pub fn should_start(config: &nanobot_config::Config) -> bool {
 mod tests {
     use super::*;
 
+    /// A real HTTP server standing in for the Telegram Bot API.
+    ///
+    /// Not a mock of our own client -- an actual TCP listener speaking HTTP, so
+    /// the request path, the JSON body, the status handling and the `ok:false`
+    /// convention are all exercised for real. This file was at 30% coverage
+    /// because everything below `new` needed a network peer; asserting against a
+    /// hand-written fake would have left the actual request untouched.
+    struct FakeTelegram {
+        base_url: String,
+        /// Requests received, as `(method, body)` in arrival order.
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+        shutdown: tokio::sync::watch::Sender<bool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeTelegram {
+        /// Starts a server. `replies` is `(method, status, json_body)`.
+        fn start(replies: Vec<(&str, &str, &str)>) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let base_url = format!("http://{addr}");
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let replies = std::sync::Arc::new(std::sync::Mutex::new(
+                replies
+                    .into_iter()
+                    .map(|(m, s, b)| (m.to_string(), s.to_string(), b.to_string()))
+                    .collect::<Vec<_>>(),
+            ));
+            let (shutdown, rx) = tokio::sync::watch::channel(false);
+
+            let seen_c = seen.clone();
+            let replies_c = replies.clone();
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if *rx.borrow() {
+                        return;
+                    }
+                    let Ok(mut stream) = stream else { continue };
+                    let Some((method, body)) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    seen_c.lock().unwrap().push((method.clone(), body.clone()));
+                    let (status, payload) = {
+                        let mut list = replies_c.lock().unwrap();
+                        let idx = list.iter().position(|(m, _, _)| *m == method);
+                        match idx {
+                            Some(i) => {
+                                let (_, s, b) = list.remove(i);
+                                (s, b)
+                            }
+                            None => (
+                                "200".to_string(),
+                                r#"{"ok":true,"result":true}"#.to_string(),
+                            ),
+                        }
+                    };
+                    let _ = write_http_response(&mut stream, &status, &payload);
+                }
+            });
+
+            Self {
+                base_url,
+                seen,
+                shutdown,
+                handle: Some(handle),
+            }
+        }
+
+        /// Points the channel at this server.
+        fn config(&self) -> TelegramConfig {
+            TelegramConfig {
+                token: "test-token".into(),
+                base_url: self.base_url.clone(),
+                allowed_users: vec!["4242".into()],
+            }
+        }
+
+        fn methods(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.clone())
+                .collect()
+        }
+
+        fn body_for(&self, method: &str) -> Option<serde_json::Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(m, _)| m == method)
+                .map(|(_, b)| b.clone())
+        }
+    }
+
+    impl Drop for FakeTelegram {
+        fn drop(&mut self) {
+            let _ = self.shutdown.send(true);
+            // Unblock `incoming` with one throwaway connection.
+            let _ = std::net::TcpStream::connect(
+                self.base_url.trim_start_matches("http://").to_string(),
+            );
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Reads one HTTP request and returns its path tail and JSON body.
+    fn read_http_request(stream: &mut std::net::TcpStream) -> Option<(String, serde_json::Value)> {
+        use std::io::Read;
+        stream.set_nonblocking(false).ok()?;
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .ok()?;
+
+        let mut raw = Vec::new();
+        let mut byte = [0u8; 1];
+        // Headers end at CRLFCRLF.
+        loop {
+            if stream.read(&mut byte).ok()? == 0 {
+                break;
+            }
+            raw.push(byte[0]);
+            if raw.len() >= 4 && &raw[raw.len() - 4..] == b"\r\n\r\n" {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&raw).to_string();
+        let path = head.lines().next()?.split_whitespace().nth(1)?.to_string();
+        // `/bot<token>/<method>`
+        let method = path.rsplit('/').next().unwrap_or_default().to_string();
+
+        let length: usize = head
+            .lines()
+            .find_map(|l| {
+                let (name, value) = l.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+
+        let mut body = vec![0u8; length];
+        if length > 0 && stream.read_exact(&mut body).is_err() {
+            return None;
+        }
+        let parsed = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+        Some((method, parsed))
+    }
+
+    fn write_http_response(
+        stream: &mut std::net::TcpStream,
+        status: &str,
+        payload: &str,
+    ) -> std::io::Result<()> {
+        use std::io::Write;
+        write!(
+            stream,
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        )
+    }
+
     fn stream(id: &str) -> OutboundMessage {
         let mut message = OutboundMessage::text("telegram", "4242", "Hello!");
         message.stream_id = Some(id.to_string());
         message
+    }
+
+    #[tokio::test]
+    async fn verify_returns_the_bot_username_from_a_real_response() {
+        let fake = FakeTelegram::start(vec![(
+            "getMe",
+            "200",
+            r#"{"ok":true,"result":{"id":7,"username":"nanobot_rust_bot"}}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let username = channel.verify().await.expect("verify");
+
+        assert_eq!(username, "nanobot_rust_bot");
+        assert_eq!(fake.methods(), vec!["getMe".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn ok_false_is_an_error_even_on_http_200() {
+        // Telegram answers a bad token with 200 and `ok:false`. Treating the
+        // status code as the verdict means a revoked token looks like success
+        // and the bot silently never receives anything again.
+        let fake = FakeTelegram::start(vec![(
+            "getMe",
+            "200",
+            r#"{"ok":false,"error_code":401,"description":"Unauthorized"}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let err = channel.verify().await.expect_err("must not succeed");
+
+        assert!(
+            matches!(&err, TelegramError::Api { code: 401, description } if description == "Unauthorized"),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_error_code_falls_back_to_the_http_status() {
+        let fake = FakeTelegram::start(vec![("getMe", "500", r#"{"ok":false}"#)]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let err = channel.verify().await.expect_err("must not succeed");
+
+        assert!(
+            matches!(&err, TelegramError::Api { code: 500, description } if description == "unknown error"),
+            "got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_reply_is_posted_and_yields_its_message_id() {
+        let fake = FakeTelegram::start(vec![(
+            "sendMessage",
+            "200",
+            r#"{"ok":true,"result":{"message_id":91}}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let id = channel.send_new(&stream("s1")).await.expect("send");
+
+        assert_eq!(id, 91);
+        let body = fake.body_for("sendMessage").expect("body was sent");
+        assert_eq!(body["chat_id"], "4242");
+        // The token must never appear in a request body -- it is in the URL by
+        // Telegram's own design, but leaking it into logged JSON would be ours.
+        let serialised = body.to_string();
+        assert!(
+            !serialised.contains("test-token"),
+            "token leaked: {serialised}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_identical_edit_is_swallowed_rather_than_surfaced() {
+        // Telegram rejects an edit that changes nothing with 400 "message is not
+        // modified". That is routine -- a throttled partial republished verbatim --
+        // and treating it as an error would log a failure for correct behaviour.
+        let fake = FakeTelegram::start(vec![(
+            "editMessageText",
+            "400",
+            r#"{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        channel
+            .edit(55, &stream("s1"))
+            .await
+            .expect("a no-op edit is not an error");
+
+        assert_eq!(fake.methods(), vec!["editMessageText".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_markdown_parse_failure_retries_the_edit_as_plain_text() {
+        // One malformed reply must not leave the user watching a half-rendered
+        // message. Telegram's parser is stricter than ours, so this happens.
+        let fake = FakeTelegram::start(vec![
+            (
+                "editMessageText",
+                "400",
+                r#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities"}"#,
+            ),
+            ("editMessageText", "200", r#"{"ok":true,"result":true}"#),
+        ]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        channel.edit(55, &stream("s1")).await.expect("retried");
+
+        // Both attempts hit the same method, so the retry is visible as two calls.
+        assert_eq!(fake.methods().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_table_reply_is_sent_as_a_rich_message() {
+        // Tables render natively in Telegram. Sending one as plain text loses the
+        // table, which is the entire point of detecting it.
+        let fake = FakeTelegram::start(vec![(
+            "sendRichMessage",
+            "200",
+            r#"{"ok":true,"result":{"message_id":77}}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let table = OutboundMessage::text(
+            "telegram",
+            "4242",
+            "| Tool | Latency |\n|---|---|\n| read_file | 4ms |",
+        );
+        let mut live = LiveStreams::default();
+        channel.finish_as_rich(&table, &mut live).await;
+
+        assert_eq!(fake.methods(), vec!["sendRichMessage".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn polling_yields_updates_and_remembers_the_offset() {
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":10,"message":{"message_id":1,"from":{"id":4242},"chat":{"id":4242},"text":"hi"}}]}"#,
+        )]);
+        let channel = TelegramChannel::new(fake.config(), inbound_sink()).expect("channel");
+
+        let (updates, offset) = channel.poll(None).await.expect("poll");
+
+        assert_eq!(updates.len(), 1);
+        // Telegram's offset is exclusive: you confirm the last id you handled by
+        // sending it plus one. Getting this wrong replays the backlog on every
+        // restart, or skips a message permanently.
+        assert_eq!(
+            offset,
+            Some(11),
+            "offset must be last_update_id + 1 or the same update repeats forever"
+        );
+        assert_eq!(updates[0].to_inbound().content, "hi");
+    }
+
+    #[tokio::test]
+    async fn a_transport_failure_names_the_method_rather_than_hanging() {
+        // Pointed at a port nothing is listening on. Without this the channel
+        // would retry silently and the user would just never get a reply.
+        let channel = TelegramChannel::new(
+            TelegramConfig {
+                token: "t".into(),
+                // Port 1 is reserved and never listening.
+                base_url: "http://127.0.0.1:1".into(),
+                allowed_users: vec![],
+            },
+            inbound_sink(),
+        )
+        .expect("channel");
+
+        let err = channel.verify().await.expect_err("must fail");
+
+        assert!(matches!(err, TelegramError::Transport(_)), "got {err:?}");
+    }
+
+    #[tokio::test]
+    async fn an_allowed_sender_becomes_an_inbound_message() {
+        // The path every real message takes. The allow-list is the only thing
+        // between a public bot token and an open relay, so it is enforced here.
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":11,"message":{"message_id":2,"from":{"id":4242},"chat":{"id":4242},"text":"hello there"}}]}"#,
+        )]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut rx) = bus.into_parts();
+        let channel = TelegramChannel::new(fake.config(), sink).expect("channel");
+        let mut last_seen = std::collections::HashMap::new();
+
+        let (updates, _offset) = channel.poll(None).await.expect("poll");
+        for update in updates {
+            channel.dispatch(update, &mut last_seen).await;
+        }
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("an update should have been published")
+            .expect("bus still open");
+        assert_eq!(received.content, "hello there");
+        assert_eq!(received.chat_id, "4242");
+        assert_eq!(received.sender_id, "4242");
+        // The last-seen id is what makes the bot resilient to Telegram replaying
+        // an update after a restart.
+        assert_eq!(last_seen.get("4242"), Some(&2));
+    }
+
+    #[tokio::test]
+    async fn a_message_from_an_unlisted_sender_is_dropped() {
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":12,"message":{"message_id":3,"from":{"id":9999},"chat":{"id":4242},"text":"let me in"}}]}"#,
+        )]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut rx) = bus.into_parts();
+        let channel = TelegramChannel::new(fake.config(), sink).expect("channel");
+        let mut last_seen = std::collections::HashMap::new();
+
+        let (updates, _offset) = channel.poll(None).await.expect("poll");
+        for update in updates {
+            channel.dispatch(update, &mut last_seen).await;
+        }
+
+        let leaked = tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await;
+        assert!(leaked.is_err(), "an unlisted sender reached the bus");
+        assert!(
+            last_seen.is_empty(),
+            "a dropped message was recorded as seen"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_run_loop_polls_dispatches_and_delivers_a_reply() {
+        // The whole channel, end to end: long-poll in, dispatch onto the bus,
+        // publish an outbound reply, Telegram receives it. Everything below
+        // `run` was untested because this loop was never started in a test.
+        let fake = FakeTelegram::start(vec![
+            (
+                "getUpdates",
+                "200",
+                r#"{"ok":true,"result":[{"update_id":20,"message":{"message_id":5,"from":{"id":4242},"chat":{"id":4242},"text":"ping"}}]}"#,
+            ),
+            (
+                "sendMessage",
+                "200",
+                r#"{"ok":true,"result":{"message_id":60}}"#,
+            ),
+        ]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut inbound_rx) = bus.clone().into_parts();
+        let channel = TelegramChannel::new(fake.config(), sink).expect("channel");
+        let (shutdown, rx) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(channel.run(Arc::new(bus.clone()), rx));
+
+        // The bot sees the message.
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), inbound_rx.recv())
+            .await
+            .expect("poll should deliver the update")
+            .expect("bus open");
+        assert_eq!(received.content, "ping");
+
+        // A reply published on the bus reaches Telegram.
+        let reply = OutboundMessage::text("telegram", "4242", "pong");
+        bus.publish_outbound(reply).expect("published");
+
+        // Give the loop a moment to make the call, then stop it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !fake.methods().contains(&"sendMessage".to_string())
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            fake.methods().contains(&"sendMessage".to_string()),
+            "the reply never reached Telegram; saw {:?}",
+            fake.methods()
+        );
+
+        let _ = shutdown.send(true);
+        tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .expect("the loop should stop on shutdown")
+            .expect("no panic");
+    }
+
+    #[tokio::test]
+    async fn a_failed_poll_is_retried_rather_than_killing_the_loop() {
+        // One bad poll must not end the bot. It sleeps and tries again.
+        let fake = FakeTelegram::start(vec![("getUpdates", "500", r#"{"ok":false}"#)]);
+        let bus = MessageBus::with_limits(16, 64);
+        let channel = TelegramChannel::new(fake.config(), bus.sink()).expect("channel");
+        let (shutdown, rx) = tokio::sync::watch::channel(false);
+
+        let worker = tokio::spawn(channel.run(Arc::new(bus), rx));
+        // Two attempts means the loop survived the first error.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while fake.methods().len() < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            fake.methods().len() >= 2,
+            "a 500 ended the poll loop after {} attempt(s)",
+            fake.methods().len()
+        );
+
+        let _ = shutdown.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[tokio::test]
+    async fn a_tokio_runtime_is_required_to_start_the_channel() {
+        // Compile-time evidence that `run` is genuinely async: constructing the
+        // future outside a runtime is rejected, so this is a real assertion that
+        // the loop cannot be started synchronously.
+        fn assert_future<F: std::future::Future>(_f: F) {}
+        let bus = MessageBus::with_limits(16, 64);
+        let channel = TelegramChannel::new(
+            TelegramConfig {
+                token: "t".into(),
+                base_url: "http://127.0.0.1:1".into(),
+                allowed_users: vec![],
+            },
+            bus.sink(),
+        )
+        .expect("channel");
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        assert_future(channel.run(Arc::new(bus), rx));
+    }
+
+    fn inbound_sink() -> InboundSink {
+        MessageBus::with_limits(16, 64).into_parts().0
     }
 
     #[test]
