@@ -212,4 +212,15 @@ mod tests {
         assert!(!msg.meta_bool("name"));
         assert!(msg.meta_bool("stream"));
     }
+    #[test]
+    fn a_message_can_be_marked_as_still_in_progress() {
+        // A partial is an edit of the message the stream already opened, not a
+        // new message. The flag is what tells the channel which.
+        let message = OutboundMessage::text("telegram", "1", "hi");
+        assert!(!message.partial);
+        let partial = message.clone().as_partial();
+        assert!(partial.partial);
+        // The original is untouched.
+        assert!(!message.partial);
+    }
 }

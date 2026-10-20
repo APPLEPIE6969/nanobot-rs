@@ -231,4 +231,39 @@ mod tests {
     fn as_text_returns_none_for_non_text() {
         assert_eq!(ContentBlock::tool_error("t", "x").as_text(), None);
     }
+    #[test]
+    fn only_a_text_block_is_text() {
+        let block = ContentBlock::Text {
+            text: "hello".into(),
+        };
+        assert_eq!(block.as_text(), Some("hello"));
+        // A thinking block is not text, even though it carries words.
+        let thinking = ContentBlock::Thinking {
+            thinking: "hmm".into(),
+            signature: None,
+        };
+        assert_eq!(thinking.as_text(), None);
+    }
+
+    #[test]
+    fn flattening_gathers_text_and_thinking() {
+        // Adapters need one string for a system prompt and for providers that
+        // do not support structured content.
+        let block = ContentBlock::Thinking {
+            thinking: "pondering".into(),
+            signature: None,
+        };
+        assert_eq!(block.flatten_text(), "pondering");
+        let text = ContentBlock::Text {
+            text: "hello".into(),
+        };
+        assert_eq!(text.flatten_text(), "hello");
+        // A tool result is not prose and flattens to nothing.
+        let result = ContentBlock::ToolResult {
+            tool_use_id: "t".into(),
+            content: "the file".into(),
+            is_error: false,
+        };
+        assert_eq!(result.flatten_text(), "");
+    }
 }

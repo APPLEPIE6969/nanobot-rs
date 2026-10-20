@@ -80,3 +80,33 @@ impl Paths {
         self.workspace.join("cron").join("jobs.json")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths() -> Paths {
+        Paths {
+            config_path: std::path::PathBuf::from("/data/nanobot/config.json"),
+            workspace: std::path::PathBuf::from("/work"),
+        }
+    }
+
+    #[test]
+    fn every_path_is_derived_from_the_config_or_the_workspace() {
+        // These are the per-instance locations. Getting one wrong writes the
+        // user's transcripts or logs somewhere they will never find them.
+        let p = paths();
+        assert_eq!(p.data_dir(), std::path::PathBuf::from("/data/nanobot"));
+        assert_eq!(
+            p.sessions(),
+            std::path::PathBuf::from("/data/nanobot/sessions")
+        );
+        assert_eq!(p.logs(), std::path::PathBuf::from("/data/nanobot/logs"));
+        assert_eq!(p.webui(), std::path::PathBuf::from("/data/nanobot/webui"));
+        assert_eq!(p.media(), std::path::PathBuf::from("/data/nanobot/media"));
+        // The workspace ones travel with the workspace, not the config.
+        assert_eq!(p.memory(), std::path::PathBuf::from("/work/memory"));
+        assert_eq!(p.cron(), std::path::PathBuf::from("/work/cron/jobs.json"));
+    }
+}

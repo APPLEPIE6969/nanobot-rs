@@ -337,4 +337,15 @@ mod tests {
         assert!(rendered.contains("missing required path"));
         assert!(rendered.contains("line must be >= 1"));
     }
+    #[test]
+    fn a_non_http_error_has_no_retry_after() {
+        // Only an HTTP response can carry the header. A transport failure has
+        // nothing to wait for, and inventing a wait would stall the turn.
+        assert_eq!(
+            ProviderError::Transport("reset".into()).retry_after_secs(),
+            None
+        );
+        assert_eq!(ProviderError::Timeout(1.0).retry_after_secs(), None);
+        assert_eq!(ProviderError::Cancelled.retry_after_secs(), None);
+    }
 }

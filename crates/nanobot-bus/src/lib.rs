@@ -721,4 +721,30 @@ mod tests {
         assert_eq!(rx.recv().await.unwrap().content, "delayed");
         sender.await.unwrap();
     }
+    #[test]
+    fn the_rate_window_resets_after_a_minute() {
+        // A sliding window. Without the reset, a session that used its whole
+        // allowance would be locked out for ever.
+        let mut window = RateWindow::new(2);
+        let start = Instant::now();
+        assert!(window.allow(start));
+        assert!(window.allow(start));
+        // The third is over the limit.
+        assert!(!window.allow(start));
+
+        // A minute later the allowance is back.
+        let later = start + Duration::from_secs(61);
+        assert!(window.allow(later));
+        assert!(window.allow(later));
+        assert!(!window.allow(later));
+    }
+
+    #[test]
+    fn a_zero_limit_disables_the_rate_limit() {
+        let mut window = RateWindow::new(0);
+        let now = Instant::now();
+        for _ in 0..100 {
+            assert!(window.allow(now));
+        }
+    }
 }
