@@ -1593,4 +1593,106 @@ mod tests {
         // Anthropic rejects a request without it, and rejects unknown values.
         assert_eq!(API_VERSION, "2023-06-01");
     }
+    #[test]
+    fn a_chat_completions_api_type_uses_the_openai_shape() {
+        // Opt-in escape hatch for gateways that expose Anthropic models behind
+        // an OpenAI-shaped surface.
+        let provider = AnthropicProvider::new(
+            "anthropic",
+            None,
+            ProviderConfig {
+                api_key: Some("sk-ant-test-not-real".into()),
+                api_type: "chat_completions".into(),
+                ..Default::default()
+            },
+            30.0,
+        )
+        .expect("provider should build");
+        let url = provider.messages_url();
+        assert!(url.ends_with("/chat/completions"), "{url}");
+    }
+
+    #[test]
+    fn the_provider_reports_its_own_id_and_type() {
+        let provider = provider_at("https://api.anthropic.com");
+        assert_eq!(Provider::id(&provider), "anthropic");
+        // `as_any` is how a caller tells two adapters apart, since both report
+        // the same registry name.
+        assert!(provider.as_any().is::<AnthropicProvider>());
+    }
+
+    #[tokio::test]
+    async fn a_non_json_frame_is_skipped_rather_than_fatal() {
+        // Keep-alive comments are not fatal. Aborting the turn on one loses the
+        // whole answer.
+        let base = spawn_sse_server(vec!["not json at all", ": comment"]).await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert!(completion.text.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_frame_left_in_the_buffer_at_end_of_stream_is_still_delivered() {
+        // The provider may close the connection immediately after its last
+        // frame, leaving a complete-looking event buffered. Treating EOF as the
+        // terminator is what stops the final frame being lost.
+        let base = spawn_sse_server(vec![
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"last"}}"#,
+        ])
+        .await;
+        let provider = provider_at(&base);
+        let mut sink = crate::TextCollector::default();
+
+        let completion = provider
+            .complete(&request(vec![Message::user("hi")]), &mut sink)
+            .await
+            .expect("complete");
+
+        assert_eq!(completion.text, "last");
+    }
+
+    #[test]
+    fn a_tool_call_still_buffered_at_the_end_of_a_turn_is_emitted() {
+        // The block never closed, so the call is emitted when the turn finishes.
+        let mut state = TurnState::default();
+        state.partials.insert(
+            0,
+            PartialBlock {
+                id: "tu_1".into(),
+                name: "read_file".into(),
+                json: r#"{"path":"a.txt"}"#.into(),
+            },
+        );
+        let mut sink = crate::NullSink;
+
+        let completion = state.finish(&mut sink).expect("finish");
+
+        assert_eq!(completion.tool_calls.len(), 1);
+        assert_eq!(completion.tool_calls[0].name, "read_file");
+    }
+
+    #[test]
+    fn a_buffered_call_with_no_name_is_dropped() {
+        // A call the registry cannot run is not worth emitting.
+        let mut state = TurnState::default();
+        state.partials.insert(
+            0,
+            PartialBlock {
+                id: "tu_1".into(),
+                name: String::new(),
+                json: "{}".into(),
+            },
+        );
+        let mut sink = crate::NullSink;
+
+        let completion = state.finish(&mut sink).expect("finish");
+
+        assert!(completion.tool_calls.is_empty());
+    }
 }
