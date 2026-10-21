@@ -140,7 +140,20 @@ impl BedrockProvider {
         model_id: Option<&str>,
         timeout: f64,
     ) -> Result<Self, ProviderError> {
-        let auth = BedrockAuth::from_env()?;
+        Self::with_auth(id, config, model_id, timeout, BedrockAuth::from_env()?)
+    }
+
+    /// Builds a provider from already-resolved credentials.
+    ///
+    /// Split from [`BedrockProvider::new`] so the configuration rules can be
+    /// tested without an AWS account or a populated environment.
+    fn with_auth(
+        id: impl Into<String>,
+        config: &BedrockProviderConfig,
+        model_id: Option<&str>,
+        timeout: f64,
+        auth: BedrockAuth,
+    ) -> Result<Self, ProviderError> {
         Ok(Self {
             id: id.into(),
             model_id: model_id.unwrap_or_default().to_string(),
@@ -1711,5 +1724,101 @@ mod tests {
         )
         .expect("must build");
         assert_eq!(auth.credentials.session_token.as_deref(), Some("token"));
+    }
+    fn auth() -> BedrockAuth {
+        BedrockAuth {
+            credentials: Credentials {
+                access_key_id: "k".into(),
+                secret_access_key: "s".into(),
+                session_token: None,
+            },
+            region: "us-east-1".into(),
+        }
+    }
+
+    fn config() -> BedrockProviderConfig {
+        BedrockProviderConfig::default()
+    }
+
+    #[test]
+    fn the_configured_region_wins_over_the_environment() {
+        let settings = BedrockProviderConfig {
+            region: Some("eu-west-1".into()),
+            ..Default::default()
+        };
+        let provider = BedrockProvider::with_auth("bedrock", &settings, Some("m"), 5.0, auth())
+            .expect("build");
+        assert_eq!(provider.region, "eu-west-1");
+    }
+
+    #[test]
+    fn a_blank_region_falls_back_to_the_environment() {
+        let settings = BedrockProviderConfig {
+            region: Some("   ".into()),
+            ..Default::default()
+        };
+        let provider = BedrockProvider::with_auth("bedrock", &settings, Some("m"), 5.0, auth())
+            .expect("build");
+        assert_eq!(provider.region, "us-east-1");
+    }
+
+    #[test]
+    fn no_configured_region_falls_back_to_the_environment() {
+        let provider = BedrockProvider::with_auth("bedrock", &config(), Some("m"), 5.0, auth())
+            .expect("build");
+        assert_eq!(provider.region, "us-east-1");
+    }
+
+    #[test]
+    fn the_deployment_id_overrides_the_request_model() {
+        let provider =
+            BedrockProvider::with_auth("bedrock", &config(), Some("deploy-1"), 5.0, auth())
+                .expect("build");
+        assert_eq!(provider.model_id, "deploy-1");
+    }
+
+    #[test]
+    fn no_deployment_id_leaves_the_model_empty() {
+        let provider =
+            BedrockProvider::with_auth("bedrock", &config(), None, 5.0, auth()).expect("build");
+        assert_eq!(provider.model_id, "");
+    }
+
+    #[test]
+    fn an_api_base_overrides_the_regional_endpoint() {
+        let settings = BedrockProviderConfig {
+            base: nanobot_config::ProviderConfig {
+                api_base: Some("http://127.0.0.1:9000/".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let provider = BedrockProvider::with_auth("bedrock", &settings, Some("m"), 5.0, auth())
+            .expect("build");
+        // The trailing slash is stripped, so the request URL has no double slash.
+        assert_eq!(provider.api_base.as_deref(), Some("http://127.0.0.1:9000"));
+        assert_eq!(
+            provider.url("/model/m/converse"),
+            "http://127.0.0.1:9000/model/m/converse"
+        );
+    }
+
+    #[test]
+    fn a_blank_api_base_leaves_the_regional_endpoint_in_place() {
+        let settings = BedrockProviderConfig {
+            base: nanobot_config::ProviderConfig {
+                api_base: Some("   ".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let provider = BedrockProvider::with_auth("bedrock", &settings, Some("m"), 5.0, auth())
+            .expect("build");
+        assert!(provider.api_base.is_none());
+        assert!(
+            provider
+                .url("/model/m/converse")
+                .starts_with("https://bedrock-runtime.")
+        );
     }
 }
