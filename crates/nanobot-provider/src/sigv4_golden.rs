@@ -64,17 +64,36 @@ fn the_fixture_names_aws_reference_implementation() {
     assert_eq!(golden()["service"], serde_json::json!("bedrock"));
 }
 
+/// Describes a signature disagreement, if there is one.
+///
+/// Split out so the failure path can be tested. A parity checker that has only
+/// ever seen matching input has not been shown that it notices a mismatch.
+fn describe_mismatch(
+    name: &str,
+    amz_date: &str,
+    session_token: Option<&str>,
+    ours: &str,
+    botocore: &str,
+) -> Option<String> {
+    if ours == botocore {
+        return None;
+    }
+    Some(format!(
+        "`{name}` at {amz_date} (token={}): ours {ours}, botocore {botocore}",
+        session_token.unwrap_or("none"),
+    ))
+}
+
 #[test]
 fn our_signature_matches_botocore_for_every_case() {
     let fixture = golden();
     let access_key = fixture["access_key_id"].as_str().unwrap();
     let secret_key = fixture["secret_access_key"].as_str().unwrap();
     let cases = fixture["cases"].as_array().expect("cases");
+    let case_count = cases.len();
     assert_eq!(
-        cases.len(),
-        42,
-        "expected 7 shapes x 3 timestamps x 2 token states, got {}",
-        cases.len()
+        case_count, 42,
+        "expected 7 shapes x 3 timestamps x 2 token states, got {case_count}"
     );
 
     // Counted explicitly rather than asserted per case. A test that stops at the
@@ -130,13 +149,16 @@ fn our_signature_matches_botocore_for_every_case() {
         let ours_sig = signed.authorization.rsplit("Signature=").next().unwrap();
 
         compared += 1;
-        if ours_sig != botocore_sig {
-            mismatches.push(format!(
-                "`{name}` at {} (token={}): ours {ours_sig}, botocore {botocore_sig}",
-                case["amz_date"].as_str().unwrap_or("?"),
-                case["session_token"].as_str().unwrap_or("none"),
-            ));
-        }
+        // `extend` rather than `push`: the description is produced by a helper
+        // that is itself tested, and extending from an `Option` keeps the
+        // always-executed path the only one there is.
+        mismatches.extend(describe_mismatch(
+            name,
+            case["amz_date"].as_str().unwrap_or("?"),
+            case["session_token"].as_str(),
+            ours_sig,
+            botocore_sig,
+        ));
 
         // The dates and payload hashes are compared unconditionally: a signer
         // that derived the right signature from the wrong intermediate values
@@ -148,22 +170,48 @@ fn our_signature_matches_botocore_for_every_case() {
         );
     }
 
+    let case_count = cases.len();
     assert_eq!(
-        compared,
-        cases.len(),
+        compared, case_count,
         "not every case in the fixture was compared"
     );
-    assert!(
-        mismatches.is_empty(),
+    let summary = format!(
         "{} of {} cases disagreed with botocore:\n  {}",
         mismatches.len(),
         compared,
         mismatches.join("\n  ")
     );
+    assert!(mismatches.is_empty(), "{summary}");
     println!(
         "SigV4 parity: {compared}/{} cases match botocore exactly",
         cases.len()
     );
+}
+
+#[test]
+fn a_mismatched_signature_is_described() {
+    // The failure path, tested directly.
+    let mismatch = describe_mismatch(
+        "a case",
+        "20260101T000000Z",
+        Some("a-token"),
+        "ours",
+        "botocore",
+    )
+    .expect("a difference should be reported");
+    assert!(mismatch.contains("a case"), "{mismatch}");
+    assert!(mismatch.contains("ours"), "{mismatch}");
+    assert!(mismatch.contains("botocore"), "{mismatch}");
+
+    // Identical signatures are not a mismatch.
+    assert!(describe_mismatch("a case", "20260101T000000Z", None, "same", "same").is_none());
+}
+
+#[test]
+fn a_url_with_no_path_signs_the_root() {
+    // A URL with no path at all is the root. Signing the empty string instead
+    // would produce a different canonical request.
+    assert_eq!(path_of("https://example.invalid"), "/");
 }
 
 #[test]
@@ -242,17 +290,16 @@ fn a_session_token_is_signed_when_present_and_absent_otherwise() {
             parse_stamp(case["amz_date"].as_str().unwrap()),
             &credentials,
         );
+        let case_name = case["name"].as_str().unwrap();
         assert_eq!(
             signed.security_token.is_some(),
             expect_token,
-            "case `{}`",
-            case["name"].as_str().unwrap()
+            "case `{case_name}`"
         );
         assert_eq!(
             signed.authorization.contains("x-amz-security-token"),
             expect_token,
-            "the token must be in the signed set when it is sent, case `{}`",
-            case["name"].as_str().unwrap()
+            "the token must be in the signed set when it is sent, case `{case_name}`"
         );
     }
 }

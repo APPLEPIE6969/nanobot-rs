@@ -29,12 +29,12 @@ fn the_fixture_names_the_reference_implementation() {
     );
 }
 
-#[test]
-fn every_botocore_frame_is_decoded_with_its_event_type() {
-    let fixture = golden();
-    let cases = fixture["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 11, "fixture is trimmed deliberately");
-
+/// Decodes every case and reports the ones that did not produce a frame.
+///
+/// Split out so the failure path can be tested. The interesting behaviour of a
+/// golden checker is what it does when the fixture *does not* match -- and that
+/// is exactly the path a passing run never takes.
+fn decode_cases(cases: &[serde_json::Value]) -> (usize, Vec<String>) {
     let mut decoder = EventStreamDecoder::new();
     let mut decoded = 0usize;
     let mut failures: Vec<String> = Vec::new();
@@ -42,14 +42,14 @@ fn every_botocore_frame_is_decoded_with_its_event_type() {
     for case in cases {
         let bytes = decode_hex(case["frame_hex"].as_str().expect("frame hex"));
         let frames = decoder.push(&bytes);
+        let name = case["name"].as_str().unwrap();
 
         match frames.as_slice() {
             [Ok(frame)] => {
                 assert_eq!(
                     frame.event_type,
                     case["event_type"].as_str().unwrap(),
-                    "event type for `{}`",
-                    case["name"].as_str().unwrap()
+                    "event type for `{name}`"
                 );
                 // The payload must round-trip to the event the encoder was given.
                 if let Some(expected) = case["event"].as_object() {
@@ -57,30 +57,58 @@ fn every_botocore_frame_is_decoded_with_its_event_type() {
                         assert_eq!(
                             &frame.payload[key.as_str()],
                             value,
-                            "payload field `{key}` for `{}`",
-                            case["name"].as_str().unwrap()
+                            "payload field `{key}` for `{name}`"
                         );
                     }
                 }
                 decoded += 1;
             }
-            other => failures.push(format!(
-                "`{}` produced {other:?}",
-                case["name"].as_str().unwrap()
-            )),
+            other => failures.push(format!("`{name}` produced {other:?}")),
         }
     }
 
-    assert!(
-        failures.is_empty(),
+    (decoded, failures)
+}
+
+#[test]
+fn every_botocore_frame_is_decoded_with_its_event_type() {
+    let fixture = golden();
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 11, "fixture is trimmed deliberately");
+
+    let (decoded, failures) = decode_cases(cases);
+
+    let summary = format!(
         "{} of {} botocore frames failed to decode:\n  {}",
         failures.len(),
         cases.len(),
         failures.join("\n  ")
     );
+    assert!(failures.is_empty(), "{summary}");
+    assert_eq!(decoded, cases.len());
     println!(
         "event stream: {decoded}/{} botocore frames decoded",
         cases.len()
+    );
+}
+
+#[test]
+fn a_frame_that_does_not_decode_is_reported() {
+    // The failure path, tested directly. A checker that only ever sees good
+    // input has not been shown that it notices bad input.
+    let bad = serde_json::json!({
+        "name": "a frame that is not one",
+        "frame_hex": "00000000",
+        "event_type": "messageStart"
+    });
+
+    let (decoded, failures) = decode_cases(std::slice::from_ref(&bad));
+
+    assert_eq!(decoded, 0);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].contains("a frame that is not one"),
+        "{failures:?}"
     );
 }
 
