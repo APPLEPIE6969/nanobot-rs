@@ -701,3 +701,23 @@ from the code. The Python source was the tie-breaker: upstream renders
 Worth generalising: a port whose rule is "error strings are contracts" has to
 be careful about *type* fidelity, not just value fidelity. An `f64` and an
 `i64` hold the same number and render differently.
+
+### Writing the process environment in a test deadlocks the suite
+
+A test that sets an environment variable to exercise a config path hung the whole
+suite -- not that test, every test after it.
+
+`std::env::set_var` is `unsafe` in Rust 2024 for exactly this reason: the
+environment is process-wide, and a write racing a read deadlocks inside the
+runtime's own environment lock. A mutex around the write does not help, because
+the deadlock is between the test thread and the *runtime's* lock, not between two
+tests.
+
+The fix was to stop writing. Reading the environment is safe, so the test calls
+the real entry point and asserts about the outcome rather than about which source
+won -- because which source wins depends on the machine.
+
+Generalisable: if a test needs to control the environment, that is a sign the
+production code should take the values as parameters instead. Every place this
+came up -- the Telegram channel, the Bedrock credentials, the env expander -- is
+better for splitting the rules from the read.

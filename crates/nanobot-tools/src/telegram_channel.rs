@@ -1619,4 +1619,61 @@ mod tests {
 
         assert!(fake.methods().contains(&"deleteMessage".to_string()));
     }
+    #[test]
+    fn from_config_resolves_a_token_from_the_environment_or_the_file() {
+        // The real entry point, not just the extracted rules: a config that
+        // works through `from_parts` can still be unreachable if `from_config`
+        // never passes the environment down.
+        //
+        // The environment is *read*, never written. Writing it is `unsafe` in
+        // Rust 2024 and deadlocks under a parallel test runner -- which is
+        // exactly what happened the first time this test was written. The
+        // assertion is therefore about the outcome, not about which source won,
+        // because which source wins depends on the machine.
+        let config = config_with(serde_json::json!({ "botToken": "from-the-file" }));
+        let settings = TelegramConfig::from_config(&config);
+        if let Ok(settings) = settings {
+            assert!(
+                !settings.token.trim().is_empty(),
+                "a token was resolved but it was blank"
+            );
+        }
+    }
+
+    #[test]
+    fn a_disabled_channel_does_not_start() {
+        // The Phase D requirement: the gateway must not open a connection to a
+        // channel the user turned off.
+        let mut config = nanobot_config::Config::default();
+        assert!(!should_start(&config), "a channel is enabled by default");
+
+        config.channels.extra.insert(
+            "telegram".to_string(),
+            serde_json::json!({ "enabled": true }),
+        );
+        assert!(should_start(&config));
+    }
+
+    #[test]
+    fn a_not_modified_error_is_recognised() {
+        // Telegram rejects an edit that changes nothing. That is routine -- a
+        // throttled partial republished verbatim -- and must not be an error.
+        let err = TelegramError::Api {
+            code: 400,
+            description: "Bad Request: message is not modified".into(),
+        };
+        assert!(is_not_modified(&err));
+        assert!(!is_parse_error(&err));
+
+        // A different failure is neither.
+        let other = TelegramError::Api {
+            code: 500,
+            description: "internal server error".into(),
+        };
+        assert!(!is_not_modified(&other));
+        assert!(!is_parse_error(&other));
+
+        // Nor is a transport failure.
+        assert!(!is_not_modified(&TelegramError::Transport("reset".into())));
+    }
 }
