@@ -57,46 +57,73 @@ reason unrelated to the vulnerabilities.
 
 fmt, clippy -D warnings, build clean; 611 tests pass.
 
-## 12-10-2026 - Coverage from 88% to 96%, and a fidelity bug found on the way
+## 12-10-2026 - Fix a float bound losing its decimal point in the error text
+
+The schema validator said `must be >= 1` where upstream says `must be >= 1.0`.
+
+`render_number` took an `f64`, and Rust's `format!("{}", 1.0)` is `1`. Python
+renders the *parsed JSON value*, so it keeps the distinction: `str(1)` is `1` and
+`str(1.0)` is `1.0`. Converting the bound to `f64` for the comparison threw that
+distinction away before the message was written.
+
+The bound is now rendered from the JSON value rather than the float it was
+compared as. `serde_json` keeps the distinction the JSON text had, and its own
+`Display` renders a float the way Python does. The Python-parity goldens still
+pass.
+
+Found by writing a test for the number rendering and getting the wrong answer
+from the code. The Python source was the tie-breaker: upstream renders
+`schema['minimum']` directly, so the raw value is what belongs in the message.
+
+Worth generalising: a port whose rule is "error strings are contracts" has to be
+careful about *type* fidelity, not just value fidelity. An `f64` and an `i64`
+hold the same number and render differently.
+
+## 12-10-2026 - Honour providers.bedrock.apiBase, which did nothing
+
+`apiBase` is a documented config key that every other provider honours. Bedrock
+ignored it and always addressed the regional endpoint, so a VPC endpoint or a
+local Bedrock-compatible mock was unreachable.
+
+It is honoured now, for the host and the scheme, so a plain-HTTP local mock is
+reachable. That is also what made the Bedrock HTTP paths testable at all: the
+endpoint was previously not overridable, so there was nowhere to point a test.
+
+## 12-10-2026 - Coverage from 88% to 96%
 
 The system prompt, the compaction engine, the slash commands and the coalescing
 were all written with tests. This raises the floor: what was already there got
-covered too, and the gaps it exposed were real.
+covered too.
 
-**A fidelity bug in the schema validator.** The error said `must be >= 1` where
-upstream says `must be >= 1.0`. `render_number` took an `f64`, and Rust's
-`format!("{}", 1.0)` is `1`; Python renders the parsed JSON value, so it keeps
-the difference between `1` and `1.0`. Converting the bound to `f64` for the
-comparison threw that away before the message was written. The bound is now
-rendered from the JSON value. The Python-parity goldens still pass.
-
-**A config key that did nothing.** `providers.bedrock.apiBase` was documented
-and silently ignored -- Bedrock always addressed the regional endpoint. It is
-honoured now, for the host and the scheme.
-
-Three places were untestable because they read the process environment, which is
-`unsafe` to write in Rust 2024 and deadlocks a parallel test suite. The rules
-are now separated from the read in all three: the Telegram channel, the Bedrock
-credentials and the Bedrock provider. That is better structure regardless of what
-it does for coverage.
-
-The provider adapters are tested against real HTTP rather than against a mock of
-our own client: a TCP listener speaking HTTP for the OpenAI-compatible, Anthropic,
-Responses and Bedrock adapters, and an AWS event-stream *encoder* for the
-streaming path -- there was a decoder but no encoder, so that path could not be
-exercised at all. The encoder is checked against the decoder it has to satisfy,
-which immediately caught its own bug: the event type had been written as the
-header name instead of the value of `:event-type`.
+The provider adapters are tested against a real TCP listener speaking HTTP
+rather than a mock of our own client, so the request path, the status handling
+and the `ok:false`-on-200 convention are all exercised. The AWS event-stream
+path had a *decoder but no encoder*, so it could not be tested at all; there is
+now an encoder, checked against the decoder it has to satisfy -- which
+immediately caught its own bug, the event type written as the header name
+instead of the value of `:event-type`.
 
 The golden checkers had failure paths a passing run never takes. The comparison
-is now a helper that is tested with a deliberately mismatched signature, because
-a checker that has only ever seen matching input has not been shown that it
+is now a helper tested with a deliberately mismatched signature, because a
+checker that has only ever seen matching input has not been shown that it
 notices bad input.
+
+Four places were untestable because they read the process environment, which is
+`unsafe` to write in Rust 2024 and deadlocks a parallel test suite. The rules are
+now separated from the read in all of them: the Telegram channel, the Bedrock
+credentials, the Bedrock provider and the OS mapping. That is better structure
+regardless of what it does for coverage.
+
+Also covered: the SSE and event-stream decoders, the Telegram send and text
+splitting paths, the tool metadata and schemas, the schema validator, the
+registry's batching barrier, the runner's rate-limit backoff, the type helpers
+and the path accessors.
 
 ```
 fmt=0  clippy -D warnings  build clean; 820 tests pass
 coverage: 88.18% -> 96.20% line, 96.27% region
 ```
+
 ## 12-10-2026 - Message coalescing: a burst gets one reply
 
 18 queued Telegram messages produced 18 replies in about a second, because every

@@ -1,5 +1,7 @@
 # nanobot-rs
 
+[![CI](https://github.com/APPLEPIE6969/nanobot-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/APPLEPIE6969/nanobot-rs/actions/workflows/ci.yml)
+
 A low-memory Rust port of **[HKUDS/nanobot](https://github.com/HKUDS/nanobot)** v0.3.5 —
 a personal AI assistant you talk to over Telegram.
 

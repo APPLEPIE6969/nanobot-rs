@@ -21,7 +21,7 @@ upstream's total surface.
 | `utils/` | 3,703 | partial (`path`, basic logging) |
 | `channels/` | 2,530 + 17 implementations | Telegram only |
 | `agent/tools/` | ~11,000 | 5 tools of ~28 |
-| `command/` | 1,126 | not started |
+| `command/` | 1,126 | 6 of 19 commands |
 | `onboard` (cli) | 1,768 | not started |
 | `cron/` | 1,204 | not started |
 | `triggers/` | 852 | not started |
@@ -303,8 +303,11 @@ most impactful missing piece; that is still true for durability, but two things
 outrank it for *observable* behaviour:
 
 1. ~~**System prompt.**~~ -- **done**, live verified.
-2. **A minimal slash-command set** (`/help`, `/status`, `/new`, `/stop`,
-   `/history`). Without it a user who knows nanobot types `/new` and gets prose.
+2. ~~**A minimal slash-command set**~~ -- **done**: `/help`, `/status`, `/new`,
+   `/stop`, `/history`, `/compact`, all live verified. `/stop` needed a
+   structural change rather than a handler -- a running turn marks its session
+   busy, so the gateway has to intercept it before the busy check and abort the
+   task by handle.
 3. ~~**Compaction**~~ -- **done**, both halves. The checkpoint is a sidecar rather
    than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 4. ~~**Message coalescing**~~ -- **done**. A 400 ms window, merged per session,
