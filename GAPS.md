@@ -85,10 +85,12 @@ restore-workspace`.
 
 ## Not started at all
 
-- **Compaction** — the single most impactful missing piece. `SessionStore` is
-  shaped for it, but the checkpoint/replay protocol now exists as a sidecar.
+- ~~**Compaction**~~ — **done**, both halves. The checkpoint is a sidecar rather
+  than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 - ~~**Message coalescing**~~ — **done**. A burst yields one reply.
-- **Pairing** — `pairing/store.py` plus per-channel pairing flows.
+- **Pairing** — `pairing/store.py` plus per-channel pairing flows. The allow-list
+  in the Telegram channel covers the single-user case; pairing is the flow for
+  adding someone without editing config.
 - **Security policy** — `security/` has `workspace_access.py`,
   `workspace_policy.py` and `network.py` (748 lines). This is SSRF and
   workspace-boundary enforcement. **We enforce workspace containment in
@@ -202,7 +204,9 @@ with git-backed history (`/dream_log`, `/dream_restore`,
 Compaction (in-window, bounded replay) and Dream (across-sessions, durable
 memory) are related but distinct, and this port has neither.
 
----## Where we deliberately differ
+---
+
+## Where we deliberately differ
 
 - **`AgentLoop` returns its reply** rather than publishing to the bus. Upstream
   publishes. Returning keeps the loop constructible without a transport, which
@@ -296,7 +300,9 @@ subtly wrong:
   just user/assistant turns, or the model loses the evidence behind its
   conclusions.
 
----## Revised priority
+---
+
+## Revised priority
 
 The gap analysis changed the order. The original plan treated compaction as the
 most impactful missing piece; that is still true for durability, but two things
@@ -317,7 +323,9 @@ outrank it for *observable* behaviour:
 Skills deliberately sit below the system prompt: they are prompt content, and
 building them first means building them twice.
 
----## Reading order for the next session
+---
+
+## Reading order for the next session
 
 1. This file — the remaining surface, and the closest thing to a completeness
    statement. `TRAPS.md` is the second half: the bugs that cost time, and why the
