@@ -59,26 +59,42 @@ impl BedrockAuth {
     /// missing, rather than sending an unsigned request and reporting an opaque
     /// 403.
     pub fn from_env() -> Result<Self, ProviderError> {
+        // The environment is read here and passed in, so the rules below can be
+        // tested without touching the process environment -- which is `unsafe` in
+        // Rust 2024 and racy under a parallel test runner.
         let read = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::from_values(
+            read("AWS_ACCESS_KEY_ID"),
+            read("AWS_SECRET_ACCESS_KEY"),
+            read("AWS_REGION").or_else(|| read("AWS_DEFAULT_REGION")),
+            read("AWS_SESSION_TOKEN"),
+        )
+    }
 
-        let access_key_id = read("AWS_ACCESS_KEY_ID")
+    /// Builds the credentials from already-read values.
+    ///
+    /// Split from [`BedrockAuth::from_env`] so the rules can be tested without
+    /// mutating the process environment.
+    fn from_values(
+        access_key_id: Option<String>,
+        secret_access_key: Option<String>,
+        region: Option<String>,
+        session_token: Option<String>,
+    ) -> Result<Self, ProviderError> {
+        let access_key_id = access_key_id
             .ok_or_else(|| ProviderError::Unconfigured("AWS_ACCESS_KEY_ID is not set".into()))?;
-        let secret_access_key = read("AWS_SECRET_ACCESS_KEY").ok_or_else(|| {
+        let secret_access_key = secret_access_key.ok_or_else(|| {
             ProviderError::Unconfigured("AWS_SECRET_ACCESS_KEY is not set".into())
         })?;
-        let region = read("AWS_REGION")
-            .or_else(|| read("AWS_DEFAULT_REGION"))
-            .ok_or_else(|| {
-                ProviderError::Unconfigured(
-                    "neither AWS_REGION nor AWS_DEFAULT_REGION is set".into(),
-                )
-            })?;
+        let region = region.ok_or_else(|| {
+            ProviderError::Unconfigured("neither AWS_REGION nor AWS_DEFAULT_REGION is set".into())
+        })?;
 
         Ok(Self {
             credentials: Credentials {
                 access_key_id,
                 secret_access_key,
-                session_token: read("AWS_SESSION_TOKEN"),
+                session_token,
             },
             region,
         })
@@ -1657,5 +1673,43 @@ mod tests {
         let completion = state.finish(&mut sink).expect("should finish");
         assert_eq!(completion.reasoning, "thinking");
         assert_eq!(completion.text, "answer");
+    }
+    #[test]
+    fn credentials_are_required_and_named_when_missing() {
+        // A missing variable is named rather than producing an opaque 403 from
+        // AWS.
+        let err = BedrockAuth::from_values(None, Some("s".into()), Some("r".into()), None)
+            .expect_err("must fail");
+        assert!(err.to_string().contains("AWS_ACCESS_KEY_ID"), "{err}");
+
+        let err = BedrockAuth::from_values(Some("k".into()), None, Some("r".into()), None)
+            .expect_err("must fail");
+        assert!(err.to_string().contains("AWS_SECRET_ACCESS_KEY"), "{err}");
+
+        let err = BedrockAuth::from_values(Some("k".into()), Some("s".into()), None, None)
+            .expect_err("must fail");
+        assert!(err.to_string().contains("AWS_REGION"), "{err}");
+    }
+
+    #[test]
+    fn a_session_token_is_optional() {
+        let auth = BedrockAuth::from_values(
+            Some("k".into()),
+            Some("s".into()),
+            Some("eu-west-1".into()),
+            None,
+        )
+        .expect("must build");
+        assert!(auth.credentials.session_token.is_none());
+        assert_eq!(auth.region, "eu-west-1");
+
+        let auth = BedrockAuth::from_values(
+            Some("k".into()),
+            Some("s".into()),
+            Some("eu-west-1".into()),
+            Some("token".into()),
+        )
+        .expect("must build");
+        assert_eq!(auth.credentials.session_token.as_deref(), Some("token"));
     }
 }
