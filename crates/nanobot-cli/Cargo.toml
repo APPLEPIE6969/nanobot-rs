@@ -17,6 +17,7 @@ nanobot-config.workspace = true
 nanobot-bus.workspace = true
 nanobot-provider.workspace = true
 nanobot-tools.workspace = true
+nanobot-api.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 tokio.workspace = true
