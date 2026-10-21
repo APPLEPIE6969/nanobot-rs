@@ -26,7 +26,7 @@ upstream's total surface.
 | `cron/` | 1,204 | not started |
 | `triggers/` | 852 | not started |
 | `security/` | 748 | not started |
-| `api/` | 490 | not started |
+| `api/` | 490 | `serve` done; uploads and `/v1/responses` not |
 | `skills/`, `templates/` | — | not started |
 | `pairing/` | 309 | not started |
 | `llm_usage/` | 621 | partial (types only, no store) |
@@ -74,11 +74,11 @@ weixin, wecom, whatsapp, websocket (14 files).
 Feishu and websocket are the two largest. The channel reference is
 `open-vibe/nanobot-rs`, which already has 9 working implementations.
 
-## CLI: 3 of ~15
+## CLI: 4 of ~15
 
-Implemented: `agent`, `gateway`, `status`.
+Implemented: `agent`, `gateway`, `serve`, `status`.
 
-Missing: `serve`, `webui`, `trigger`, `sessions`, `channels`, `plugins`,
+Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
 `provider` (OAuth), `remote`, `onboard` (1,768 lines upstream — wizard,
 `--refresh`), `logs`, `restart`, `stop`, `--background`, `sessions
 restore-workspace`.
@@ -97,7 +97,7 @@ restore-workspace`.
   `resolve_in`, but there is no policy layer above it.**
 - **Skills and templates** — entirely absent.
 - **Cron and triggers** — 2,056 lines combined.
-- **OpenAI-compatible API server** — `api/`.
+- ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, and `session_id` isolation. Not done: base64 and multipart uploads, and the `/v1/responses` surface.
 - **Windows service wrapper (NSSM)** — planned for Phase E, not started.
 - **Audio transcription** — 263 lines.
 - **Subagents** — `spawn.py`, `subagent_channel_display.py`.

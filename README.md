@@ -97,11 +97,28 @@ Windows), or from `-c <path>`.
 ```bash
 nanobot agent -m "what's in this directory?"   # one turn, prints the reply
 nanobot gateway                                # long-lived, listens on Telegram
+nanobot serve                                  # long-lived, OpenAI-compatible API
 nanobot status                                 # provider, model and channel state
 ```
 
 The gateway is headless — no TTY, safe under a service manager — and stops on
 Ctrl-C after draining in-flight turns.
+
+### As an API
+
+`nanobot serve` speaks the OpenAI API, so a client written against it works
+unchanged — Open WebUI, LibreChat, an IDE extension:
+
+```bash
+curl http://127.0.0.1:8900/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"...","messages":[{"role":"user","content":"hello"}]}'
+```
+
+It binds `127.0.0.1` by default. **A non-loopback bind requires `api.api_key`** —
+the server refuses to start without one, because an unauthenticated API is an
+open relay to a paid model. `session_id` isolates conversations, and `/health`
+needs no credential so a load balancer can use it.
 
 ---
 
@@ -145,6 +162,8 @@ addresses all of them, not five replies.
   from the Python implementation.
 - **Telegram** — long polling, streaming partials, HTML markdown with native tables,
   forum topics, and an account allow-list.
+- **An OpenAI-compatible API** — `POST /v1/chat/completions` (streaming and not),
+  `GET /v1/models`, `GET /health`, bearer auth, and `session_id` isolation.
 - **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, with adjacent-call
   batching and schema validation matching upstream's `cast_params`.
 - **Memory** — session transcripts, and compaction into checkpoints.
