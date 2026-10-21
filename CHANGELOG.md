@@ -57,6 +57,46 @@ reason unrelated to the vulnerabilities.
 
 fmt, clippy -D warnings, build clean; 611 tests pass.
 
+## 12-10-2026 - Coverage from 88% to 96%, and a fidelity bug found on the way
+
+The system prompt, the compaction engine, the slash commands and the coalescing
+were all written with tests. This raises the floor: what was already there got
+covered too, and the gaps it exposed were real.
+
+**A fidelity bug in the schema validator.** The error said `must be >= 1` where
+upstream says `must be >= 1.0`. `render_number` took an `f64`, and Rust's
+`format!("{}", 1.0)` is `1`; Python renders the parsed JSON value, so it keeps
+the difference between `1` and `1.0`. Converting the bound to `f64` for the
+comparison threw that away before the message was written. The bound is now
+rendered from the JSON value. The Python-parity goldens still pass.
+
+**A config key that did nothing.** `providers.bedrock.apiBase` was documented
+and silently ignored -- Bedrock always addressed the regional endpoint. It is
+honoured now, for the host and the scheme.
+
+Three places were untestable because they read the process environment, which is
+`unsafe` to write in Rust 2024 and deadlocks a parallel test suite. The rules
+are now separated from the read in all three: the Telegram channel, the Bedrock
+credentials and the Bedrock provider. That is better structure regardless of what
+it does for coverage.
+
+The provider adapters are tested against real HTTP rather than against a mock of
+our own client: a TCP listener speaking HTTP for the OpenAI-compatible, Anthropic,
+Responses and Bedrock adapters, and an AWS event-stream *encoder* for the
+streaming path -- there was a decoder but no encoder, so that path could not be
+exercised at all. The encoder is checked against the decoder it has to satisfy,
+which immediately caught its own bug: the event type had been written as the
+header name instead of the value of `:event-type`.
+
+The golden checkers had failure paths a passing run never takes. The comparison
+is now a helper that is tested with a deliberately mismatched signature, because
+a checker that has only ever seen matching input has not been shown that it
+notices bad input.
+
+```
+fmt=0  clippy -D warnings  build clean; 820 tests pass
+coverage: 88.18% -> 96.20% line, 96.27% region
+```
 ## 12-10-2026 - Message coalescing: a burst gets one reply
 
 18 queued Telegram messages produced 18 replies in about a second, because every
