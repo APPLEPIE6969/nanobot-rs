@@ -319,6 +319,13 @@ outrank it for *observable* behaviour:
 4. ~~**Message coalescing**~~ -- **done**. A 400 ms window, merged per session,
    never across a command or a chat boundary.
 5. Skills, pairing, cron, triggers, security policy, the API server.
+6. **Line coverage to 100%.** Currently 96.2% line / 96.3% region. Deferred
+   rather than forced, because a test that asserts nothing is worse than an
+   uncovered line. The structural hold-outs are `tracing` field expressions
+   (not evaluated without a subscriber), assert-message arguments (only
+   evaluated on failure), and environment reads (writing the environment is
+   `unsafe` in Rust 2024 and deadlocks a parallel runner). Everything else is
+   ordinary work.
 
 Skills deliberately sit below the system prompt: they are prompt content, and
 building them first means building them twice.
