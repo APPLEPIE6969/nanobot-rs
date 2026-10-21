@@ -1180,4 +1180,10 @@ mod tests {
             "compacted a request that was nowhere near the limit"
         );
     }
+    #[test]
+    fn the_loop_names_the_model_it_talks_to() {
+        let tmp = temp();
+        let (loop_, _) = loop_for(&tmp.0, scripted(vec![]));
+        assert_eq!(loop_.model_name(), "m");
+    }
 }

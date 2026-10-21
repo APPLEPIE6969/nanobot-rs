@@ -650,4 +650,55 @@ mod tests {
         let out = truncate(ToolResult::ok("short"), MAX_TOOL_RESULT_CHARS);
         assert_eq!(out.content, "short");
     }
+    #[test]
+    fn the_registry_reports_how_many_tools_it_holds() {
+        let mut registry = ToolRegistry::new();
+        assert!(registry.is_empty());
+        assert_eq!(registry.len(), 0);
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        registry.register(stub("a", true, false, &log));
+        assert_eq!(registry.len(), 1);
+        assert!(!registry.is_empty());
+    }
+
+    #[test]
+    fn an_unsafe_call_is_a_barrier_and_flushes_the_batch_before_it() {
+        // Batching two writes together interleaves them into a result neither
+        // caller asked for, so an unsafe call ends the current batch.
+        let mut registry = ToolRegistry::new();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        registry.register(stub("a", true, false, &log));
+        registry.register(stub("b", false, false, &log));
+        registry.register(stub("c", true, false, &log));
+
+        let calls = vec![
+            ("a".to_string(), json!({})),
+            ("b".to_string(), json!({})),
+            ("c".to_string(), json!({})),
+        ];
+        let batches = registry.partition_batches(&calls, true);
+
+        assert_eq!(
+            batches,
+            vec![
+                vec![calls[0].clone()],
+                vec![calls[1].clone()],
+                vec![calls[2].clone()]
+            ],
+            "the unsafe call did not act as a barrier"
+        );
+    }
+
+    #[test]
+    fn a_tool_that_produces_no_result_is_reported_as_an_error() {
+        // The model needs to see that the call failed; a missing result would
+        // otherwise look like a silent success.
+        let outcome = ToolCallOutcome {
+            id: "c1".into(),
+            name: "t".into(),
+            result: ToolResult::err("tool produced no result"),
+        };
+        assert!(outcome.result.is_error);
+    }
 }

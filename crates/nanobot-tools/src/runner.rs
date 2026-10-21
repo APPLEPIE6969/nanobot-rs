@@ -468,7 +468,9 @@ mod tests {
                     status: 429,
                     message: "Rate limit exceeded: free-models-per-min.".into(),
                     body: None,
-                    retry_after_secs: None,
+                    // A provider that states how long to wait is believed over
+                    // a local guess.
+                    retry_after_secs: Some(1),
                 });
             }
             Ok(completion("answered after waiting", vec![]))
