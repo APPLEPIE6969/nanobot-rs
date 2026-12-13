@@ -315,6 +315,44 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     } else {
         eprintln!("  discord: disabled");
     }
+
+    // Slack. The same rule as Telegram and Discord: enabled *and* configured,
+    // or it does not start at all.
+    if nanobot_channel_slack::should_start(&config) {
+        match nanobot_channel_slack::SlackConfig::from_config(&config) {
+            Ok(mut cfg) => {
+                cfg.pairing = Some(pairing.clone());
+                match nanobot_channel_slack::SlackChannel::new(
+                    cfg,
+                    gateway.sink(),
+                    gateway.outbound(),
+                ) {
+                    Ok(channel) => {
+                        let bus = gateway.outbound();
+                        let stop = shutdown_tx.clone();
+                        let name = "slack".to_string();
+                        tokio::spawn(async move {
+                            // Verify before connecting. A bad token otherwise
+                            // shows up as a channel that quietly never receives
+                            // anything.
+                            match channel.verify().await {
+                                Ok(user_id) => eprintln!("  {name}: connected as {user_id}"),
+                                Err(err) => {
+                                    eprintln!("  {name}: not started ({err})");
+                                    return;
+                                }
+                            }
+                            channel.run(bus, stop).await;
+                        });
+                    }
+                    Err(err) => eprintln!("  slack: enabled but {err}"),
+                }
+            }
+            Err(err) => eprintln!("  slack: enabled but {err}"),
+        }
+    } else {
+        eprintln!("  slack: disabled");
+    }
     eprintln!("  Ctrl-C to stop");
 
     tokio::spawn(async move {

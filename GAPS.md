@@ -79,11 +79,11 @@ scope that the WebUI can switch, and a system sandbox. `nanobot-security`'s
 Upstream also has `mcp_oauth.py` at **762 lines** — OAuth for MCP servers is a
 substantial subsystem, not a config flag.
 
-## Channels: 2 of 17
+## Channels: 3 of 17
 
-Implemented: **Telegram** and **Discord**. Both are live-verified except
-Discord, which is code-complete but has not been run against a live Discord
-server — no bot token is configured here. Upstream ships dingtalk, discord,
+Implemented: **Telegram**, **Discord** and **Slack**. Telegram is live-verified;
+Discord and Slack are code-complete but have not been run against their live
+services — no bot tokens are configured here. Upstream ships dingtalk, discord,
 email, feishu (23 files), matrix, mattermost, mochat, msteams, napcat, qq,
 signal, slack, weixin, wecom, whatsapp, websocket (14 files).
 

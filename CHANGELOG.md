@@ -184,6 +184,44 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - Slack: Socket Mode, and the envelope that must be answered
+
+A new `nanobot-channel-slack` crate. Slack's Socket Mode is a WebSocket that
+delivers events, and it has one rule that catches everyone: **every envelope
+must be acknowledged**, by echoing its `envelope_id` back. An unacknowledged
+envelope is retried, and the bot ends up answering the same message three
+times.
+
+Slack also needs *two* tokens: a bot token (`xoxb-…`) for the Web API, and an
+app token (`xapp-…`) to open the socket. The socket URL is short-lived, so the
+connection is reopened rather than reused.
+
+The group policy follows upstream: `open` answers everything, `mention`
+answers only when the bot is mentioned, `allowlist` answers only in the listed
+channels. The direct-message policy is separate, and an **empty** allow-list
+there means nobody — the same rule as everywhere else in this port. A
+pairing code is only sent in a direct message: a code in a group channel would
+announce the bot to the whole room.
+
+Ported from `open-vibe/nanobot-rs`, credited in `NOTICE.md`, and adapted to
+this port's bus, pairing store and shutdown handling.
+
+Verified live, with deliberately wrong tokens:
+
+```
+  telegram: connected as @nanobot_rust_bot
+  slack: not started (slack transport error: the slack bot token was refused)
+```
+
+The channel fails loudly and the gateway keeps running. Idle RSS with three
+channels configured: **14.0 MB** (budget: under 40 MB).
+
+**Not verified:** against a live Slack workspace. No tokens are configured
+here, so the socket handshake and the message round trip have not been
+exercised against the real service.
+
+fmt, clippy -D warnings, build clean; 1184 tests pass.
+
 ## 13-12-2026 - Discord, and a bug a second channel exposed
 
 A new `nanobot-channel-discord` crate. Discord is two protocols: a Gateway

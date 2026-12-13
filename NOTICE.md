@@ -108,6 +108,29 @@ bus is filtered by target channel, the attachment download is asynchronous
 rather than blocking the runtime, and the channel is its own crate rather
 than a module in a single crate.
 
+### Derived work: the Discord and Slack channels
+
+Two crates here **were** written by reading open-vibe's
+`src/channels/discord.rs` and `src/channels/slack.rs` and re-implementing
+them:
+
+- `crates/nanobot-channel-discord/src/lib.rs`
+- `crates/nanobot-channel-slack/src/lib.rs`
+
+The protocols are the contracts with Discord and Slack, not with open-vibe:
+the Gateway identify payload and heartbeat, the `429` retry, the Socket Mode
+envelope acknowledgement, and the two-token split are theirs, and the
+reference gets them right. The structure — a WebSocket for inbound events,
+the REST API for replies — follows the reference.
+
+They are not copies: the allow-list follows this port's rule that **an empty
+list allows nobody** (the reference allows everyone), pairing goes through
+this port's `PairingStore` rather than a module-level global, the channels
+take an `InboundSink` instead of publishing to a bus they own, the outbound
+bus is filtered by target channel, attachment downloads are asynchronous
+rather than blocking the runtime, and each channel is its own crate rather
+than a module in a single crate.
+
 ### A note on how far that comparison goes
 
 A line-level comparison cannot distinguish "written independently" from "read the

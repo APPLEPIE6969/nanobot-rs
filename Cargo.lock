@@ -1231,6 +1231,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanobot-channel-slack"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "nanobot-bus",
+ "nanobot-config",
+ "nanobot-pairing",
+ "nanobot-types",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
 name = "nanobot-cli"
 version = "0.1.0"
 dependencies = [
@@ -1240,6 +1259,7 @@ dependencies = [
  "nanobot-api",
  "nanobot-bus",
  "nanobot-channel-discord",
+ "nanobot-channel-slack",
  "nanobot-config",
  "nanobot-cron",
  "nanobot-mcp",

@@ -67,6 +67,8 @@ NVIDIA_API_KEY=nvapi-...
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_ACCOUNT_ID=...      # allow-list; the bot ignores everyone else
 DISCORD_BOT_TOKEN=...         # optional; Discord is off unless enabled
+SLACK_BOT_TOKEN=...           # optional; Slack needs a bot *and* an app token
+SLACK_APP_TOKEN=...
 ```
 
 Then let it set itself up:
@@ -99,7 +101,13 @@ Point it at a model:
   },
   "channels": {
     "telegram": { "enabled": true },
-    "discord": { "enabled": true, "token": "${DISCORD_BOT_TOKEN}" }
+    "discord": { "enabled": true, "token": "${DISCORD_BOT_TOKEN}" },
+    "slack": {
+      "enabled": true,
+      "botToken": "${SLACK_BOT_TOKEN}",
+      "appToken": "${SLACK_APP_TOKEN}",
+      "groupPolicy": "mention"
+    }
   }
 }
 ```
@@ -308,6 +316,8 @@ addresses all of them, not five replies.
   approves it with `/pairing approve <code>`.
 - **Discord** — the Gateway for messages, the REST API for replies, a typing
   indicator, attachments, and the same pairing rules.
+- **Slack** — Socket Mode, the group policy (`open`, `mention`, `allowlist`),
+  and the same pairing rules.
 - **An OpenAI-compatible API** — `POST /v1/chat/completions` and
   `POST /v1/responses` (both streaming and not), `GET /v1/models`,
   `GET /health`, bearer auth, `session_id` isolation, and uploads as base64
@@ -343,8 +353,8 @@ addresses all of them, not five replies.
 ## What does not
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
-of the tools, all channels but Telegram and Discord, no web UI, no audio, no
-plugins.
+of the tools, all channels but Telegram, Discord and Slack, no web UI, no
+audio, no plugins.
 
 ---
 
