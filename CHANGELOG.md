@@ -302,7 +302,7 @@ for a gateway that may never fetch anything. One client now, behind a
 Measured, release binary, gateway idle with one Telegram channel:
 
 ```
-16.8 MB resident   (budget: under 40 MB)
+13.4 MB resident   (budget: under 40 MB)
 ```
 
 fmt, clippy -D warnings, build clean; 949 tests pass.
