@@ -115,16 +115,18 @@ Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
 - ~~**Cron and triggers**~~ — **mostly done**: a `nanobot-cron` crate holds the
   store, the schedules (`at`, `every`, `cron` with a timezone) and the runner,
   in upstream's `jobs.json` format. The agent schedules jobs through the
-  `cron` tool, and `/cron` lists them. Not done: the *trigger* half — upstream's
-  local triggers, which are prompts bound to a chat rather than schedules —
-  and the heartbeat evaluator.
+  `cron` tool, and `/cron` lists them. The **heartbeat** is done too: the tasks
+  live in `HEARTBEAT.md`, and a notification gate decides whether the result
+  is worth delivering. Not done: upstream's local *triggers*, which are
+  prompts bound to a chat rather than schedules.
 - ~~**Skills and templates**~~ — **mostly done**: a `nanobot-skills` crate
   discovers `SKILL.md` files from the workspace's `skills` directory, parses
   the frontmatter, and makes them available through the prompt's summary and a
-  `skill` tool. A message can name a skill with `$skill-name`. Not done: the
-  eleven *built-in* skills, plugin-provided skills, and the skills marketplace.
+  `skill` tool. A message can name a skill with `$skill-name`. Seven built-in
+  skills ship with the binary. Not done: the skills marketplace, and
+  plugin-provided skills.
 - **Dream and memory** — not started.
-- ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`). Not done: the `/v1/responses` surface.
+- ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `POST /v1/responses` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`).
 - ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
   remove | start | stop | restart | status`. The NSSM invocation follows
   open-vibe's, which is credited in `NOTICE.md`. The config and workspace are

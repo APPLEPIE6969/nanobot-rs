@@ -107,6 +107,72 @@ pub struct AgentRunResult {
     pub error: Option<String>,
 }
 
+/// Runs one provider call with a single decision tool, and reads the answer.
+///
+/// Used by the heartbeat's notification gate: one call, one tool, one boolean.
+/// The tool is *not* in the agent's registry — the gate's answer is the whole
+/// point, and a gate that could call the agent's tools could deliver
+/// something the gate never approved.
+///
+/// Returns `None` when the call failed or the model did not use the tool. The
+/// caller decides what that means; the heartbeat treats it as "do not notify".
+pub async fn run_evaluator(
+    provider: &dyn Provider,
+    model: &str,
+    prompt: &str,
+    context: &str,
+    response: &str,
+) -> Option<bool> {
+    let tool = nanobot_provider::ToolDefinition {
+        name: "evaluate_notification".to_string(),
+        description:
+            "Decide whether the user should be notified about this background task result."
+                .to_string(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "should_notify": {
+                    "type": "boolean",
+                    "description": "true = result contains actionable or important information the user should see; false = routine or empty, safe to suppress"
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "One-sentence reason for the decision"
+                }
+            },
+            "required": ["should_notify"]
+        }),
+    };
+    let request = CompletionRequest {
+        model: model.to_string(),
+        messages: vec![
+            Message::system(prompt),
+            Message::user(format!(
+                "The background check was:\n\n{context}\n\n\
+                 Its result was:\n\n{response}\n\n\
+                 Should the user be notified?"
+            )),
+        ],
+        tools: vec![tool],
+        settings: GenerationSettings {
+            temperature: Some(0.0),
+            max_tokens: Some(4096),
+            ..Default::default()
+        },
+    };
+    let mut sink = nanobot_provider::NullSink;
+    let completion = provider.complete(&request, &mut sink).await.ok()?;
+    let call = completion
+        .tool_calls
+        .iter()
+        .find(|call| call.name == "evaluate_notification")?;
+    let value = call
+        .arguments
+        .get("should_notify")
+        .and_then(serde_json::Value::as_bool)?;
+    Some(value)
+}
+
 /// Runs one provider call, waiting out a rate limit.
 ///
 /// A 429 is not a failure to report, it is an instruction to wait. Reporting it

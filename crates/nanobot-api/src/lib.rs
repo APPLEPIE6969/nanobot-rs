@@ -28,9 +28,11 @@ use nanobot_config::ApiConfig;
 use nanobot_tools::AgentLoop;
 
 pub mod media;
+pub mod responses;
 pub mod wire;
 
 pub use media::{MediaError, save_base64_data_url, save_upload};
+pub use responses::{ResponseObject, ResponseRequest};
 pub use wire::{
     ChatCompletion, ChatCompletionChunk, ChatMessage, ChatRequest, ContentPart, ErrorBody, Health,
     MessageContent, ModelList, RequestMessage,
@@ -120,6 +122,10 @@ pub async fn serve_in(
         .route(
             "/v1/chat/completions",
             post(chat_completions).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
+        .route(
+            "/v1/responses",
+            post(responses).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
         .with_state(state);
 
@@ -436,8 +442,160 @@ fn with_media_breadcrumbs(prompt: String, media: &[String]) -> String {
     }
 }
 
-/// Checks the bearer token.
+/// `POST /v1/responses` — the Responses API.
 ///
+/// The same turn as `/v1/chat/completions`, in the other shape: the request
+/// has `input`, the response has `output`, and the streamed events are named.
+async fn responses(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Some(response) = authorise(&state, &headers) {
+        return response;
+    }
+    let request: responses::ResponseRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(err) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("the request body is not a valid Responses request: {err}"),
+            );
+        }
+    };
+    if request.input.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "input must not be empty");
+    }
+
+    // Only the user turns are sent. The agent has its own system prompt, and
+    // forwarding a client's would put two instructions in conflict.
+    let prompt = request
+        .input
+        .items()
+        .iter()
+        .filter(|item| item.role() == "user")
+        .map(|item| item.text())
+        .filter(|text| !text.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if prompt.trim().is_empty() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "input must contain at least one user message",
+        );
+    }
+
+    let session = request
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
+
+    let inbound = nanobot_types::InboundMessage {
+        channel: "api".into(),
+        sender_id: request.user.unwrap_or_else(|| "api".into()),
+        chat_id: session.clone(),
+        content: prompt,
+        media: Vec::new(),
+        metadata: Default::default(),
+        session_key_override: Some(format!("api:{session}")),
+        require_existing_session: false,
+    };
+
+    if request.stream {
+        return responses_stream(&state, inbound);
+    }
+
+    let mut sink = nanobot_provider::NullSink;
+    let turn = match state.agent.handle(&inbound, &mut sink, false).await {
+        Ok(turn) => turn,
+        Err(err) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+        }
+    };
+
+    let id = responses::response_id();
+    let item_id = format!("msg_{}", &id[4..]);
+    let object = responses::ResponseObject {
+        id: id.clone(),
+        object: "response",
+        created_at: now_seconds(),
+        model: state.model.clone(),
+        status: "completed",
+        output: vec![responses::OutputItem {
+            id: item_id,
+            kind: "message",
+            role: "assistant",
+            content: vec![responses::OutputContent {
+                kind: "output_text",
+                text: turn.result.content,
+            }],
+            status: "completed",
+        }],
+        usage: responses::Usage::default(),
+    };
+    (StatusCode::OK, Json(object)).into_response()
+}
+
+/// Streams a Responses API reply.
+///
+/// The event names are the ones a client keys off: `response.created`,
+/// `response.output_text.delta` for each piece of text, and
+/// `response.completed` at the end.
+fn responses_stream(state: &ServerState, inbound: nanobot_types::InboundMessage) -> Response {
+    use axum::response::sse::{Event, Sse};
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let agent = state.agent.clone();
+    let model = state.model.clone();
+    let id = responses::response_id();
+    let created = now_seconds();
+
+    tokio::spawn(async move {
+        let mut sink = ChannelSink { tx };
+        let _ = agent.handle(&inbound, &mut sink, false).await;
+    });
+
+    let stream = futures::stream::unfold((rx, 0u64), move |(mut rx, sequence)| {
+        let id = id.clone();
+        let model = model.clone();
+        let created = created;
+        async move {
+            let next = rx.recv().await;
+            let sequence_number = sequence;
+            let sequence = sequence + 1;
+            let payload = match next {
+                Some(text) => serde_json::json!({
+                    "type": "response.output_text.delta",
+                    "sequence_number": sequence_number,
+                    "item_id": format!("msg_{}", &id[4..]),
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": text,
+                }),
+                None => serde_json::json!({
+                    "type": "response.completed",
+                    "sequence_number": sequence_number,
+                    "response": {
+                        "id": id,
+                        "object": "response",
+                        "created_at": created,
+                        "model": model,
+                        "status": "completed",
+                        "output": [],
+                    }
+                }),
+            };
+            let data = serde_json::to_string(&payload).unwrap_or_default();
+            Some((
+                Ok::<Event, SseError>(Event::default().data(data)),
+                (rx, sequence),
+            ))
+        }
+    });
+
+    Sse::new(stream).into_response()
+}
+
+/// Checks the bearer token.
 /// Returns the error response when the caller is not authorised, and `None` when
 /// they are. Both `Authorization: Bearer <key>` and `x-api-key: <key>` are
 /// accepted, because clients in the wild send one or the other.
@@ -754,7 +912,6 @@ mod tests {
     fn json_body(messages: &str) -> Bytes {
         Bytes::from(format!(r#"{{"messages": [{messages}], "model": "m"}}"#))
     }
-
     /// The raw bytes of a request that names its conversation.
     fn json_body_for(messages: &str, session_id: &str) -> Bytes {
         Bytes::from(format!(
@@ -782,6 +939,70 @@ mod tests {
             session_key_override: Some("api:default".into()),
             require_existing_session: false,
         }
+    }
+
+    #[tokio::test]
+    async fn the_responses_endpoint_answers_in_the_responses_shape() {
+        let dir = temp_dir("responses");
+        let (agent, _seen) = agent("the answer", &dir);
+        let state = state(agent, "", "test-model");
+
+        let body = Bytes::from(r#"{"model":"m","input":"the question"}"#);
+        let response = responses(State(state), HeaderMap::new(), body).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_responses_endpoint_refuses_an_empty_input() {
+        let dir = temp_dir("responses-empty");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "", "test-model");
+
+        let body = Bytes::from_static(br#"{"input":[]}"#);
+        let response = responses(State(state), HeaderMap::new(), body).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_responses_endpoint_refuses_a_body_that_is_not_json() {
+        let dir = temp_dir("responses-bad");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "", "test-model");
+
+        let response = responses(
+            State(state),
+            HeaderMap::new(),
+            Bytes::from_static(b"not json"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_responses_endpoint_needs_a_user_message() {
+        let dir = temp_dir("responses-system");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "", "test-model");
+
+        let body = Bytes::from_static(br#"{"input":[{"role":"system","content":"be terse"}]}"#);
+        let response = responses(State(state), HeaderMap::new(), body).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn the_responses_endpoint_needs_a_key_when_one_is_configured() {
+        let dir = temp_dir("responses-key");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "the-key", "test-model");
+
+        let body = Bytes::from_static(br#"{"input":"hi"}"#);
+        let response = responses(State(state), HeaderMap::new(), body).await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

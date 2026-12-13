@@ -56,6 +56,21 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A gate that fails open interrupts the user with things nobody asked for
+
+The heartbeat's notification gate is a second model call that decides whether
+a background result is worth delivering. It can fail: the provider is down,
+the rate limit is hit, the model does not call the tool.
+
+The failure mode that matters is which way it goes. A gate that fails *open*
+delivers everything, including the "nothing changed" results it exists to
+suppress — and a background check that interrupts you every half hour is
+exactly the thing users turn off, or uninstall.
+
+So the gate fails closed: an unreachable gate suppresses the result. The
+trade is real — an important result can be lost when the provider is down —
+but a lost result is recoverable and a flooded channel is not.
+
 ### A description that contains the answer makes the test prove nothing
 
 The first skills test had a skill whose description said "Always reply with the

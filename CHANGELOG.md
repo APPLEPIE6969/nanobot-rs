@@ -184,6 +184,54 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - The heartbeat, built-in skills, and the Responses API
+
+Three pieces that finish Phase H's automation, Phase G's skills, and the
+second API surface.
+
+**The heartbeat.** A periodic check that runs without a message from the user
+and speaks only when it has something worth saying. The tasks live in the
+workspace's `HEARTBEAT.md`, under an `## Active Tasks` heading; a file with no
+active tasks costs nothing, not even a model call. The result goes through an
+**evaluator** — a second, cheap call that decides whether it is worth
+delivering. "Nothing changed" and "the deploy finished" are both results, and
+only one of them is news. The gate fails *closed*: a gate that cannot be
+reached suppresses the result rather than interrupting the user with something
+it had no way to judge.
+
+The delivery target is the most recent conversation on an enabled channel.
+A result has to land somewhere, and the chat the user was last in is the one
+they are looking at.
+
+Verified live, both branches of the gate:
+
+```
+a routine result        -> "the heartbeat had nothing worth saying"
+an important result      -> "the heartbeat delivered a result channel=telegram"
+```
+
+**Seven built-in skills**, embedded in the binary: `cron`, `github`, `memory`,
+`skill-creator`, `summarize`, `tmux` and `weather`. They are real markdown
+files, parsed with the same parser a user's own skill goes through — a
+built-in that the parser cannot read is a bug the user would never see. A
+workspace skill shadows a built-in of the same name.
+
+**`POST /v1/responses`**, the Responses API. The same turn as
+`/v1/chat/completions` in the other shape: the request has `input` rather
+than `messages`, the response has `output` — a list of items — rather than
+`choices`, and the streamed events are named (`response.output_text.delta`)
+rather than positional. Both the list form of `input` and the single-string
+shorthand are accepted, because clients send both.
+
+Verified live:
+
+```
+POST /v1/responses              -> object=response, status=completed, the answer
+POST /v1/responses (streamed)   -> named events with sequence numbers
+```
+
+fmt, clippy -D warnings, build clean; 1123 tests pass.
+
 ## 13-12-2026 - Pairing: add a chat without editing the config
 
 A new `nanobot-pairing` crate holds the store. An unknown sender who messages

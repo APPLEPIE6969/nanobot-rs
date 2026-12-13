@@ -164,6 +164,25 @@ is saved to the instance's media directory and its path is handed to the
 agent, which can then read it. A *remote* image URL is refused — fetching one
 would make this an open proxy into whatever the server can reach.
 
+`POST /v1/responses` is there too, for clients written against the Responses
+API rather than Chat Completions.
+
+### The heartbeat
+
+Put periodic checks in `HEARTBEAT.md`, under `## Active Tasks`:
+
+```markdown
+# Heartbeat
+
+## Active Tasks
+
+- check whether the nightly build is green, and report only if it is not
+```
+
+The agent runs them on a timer and **speaks only when the result is worth
+interrupting you for** — a second model call decides that, and it fails
+closed, so a broken provider means silence rather than noise.
+
 ### As a Windows service
 
 ```powershell
@@ -261,6 +280,8 @@ addresses all of them, not five replies.
 - **Memory** — session transcripts, and compaction into checkpoints.
 - **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
   in the chat that asked for it, and the reply lands back there.
+- **A heartbeat** — periodic checks that run on their own and speak only when
+  they have something worth saying. The tasks live in `HEARTBEAT.md`.
 - **Skills** — drop a `SKILL.md` into your workspace's `skills` directory and
   the agent can use it. No code change, no restart.
 - **Windows service** — `nanobot service install` registers the gateway with the

@@ -121,6 +121,38 @@ impl SessionStore {
         self.path_for(key).exists()
     }
 
+    /// The keys of every session that has a transcript.
+    ///
+    /// Sorted by the time the transcript was last written, most recent first.
+    /// The heartbeat uses it to find a chat to deliver to: a background
+    /// result has to land somewhere, and the most recent conversation is the
+    /// one the user is looking at.
+    pub fn recent_keys(&self, limit: usize) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Some(key) = session_key::from_filename(name) else {
+                continue;
+            };
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            found.push((modified, key));
+        }
+        found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+        found.into_iter().take(limit).map(|(_, key)| key).collect()
+    }
+
     /// Path of the checkpoint sidecar for a session.
     ///
     /// Derived from the transcript path so a key cannot escape `root` by way of

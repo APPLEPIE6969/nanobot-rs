@@ -8,6 +8,7 @@ pub mod context;
 pub mod cron_runner;
 pub mod filesystem;
 pub mod gateway;
+pub mod heartbeat;
 pub mod html;
 pub mod markdown;
 pub mod policy;
@@ -29,6 +30,7 @@ pub use agent_loop::{
 pub use cron_runner::{CronRunner, CronTool, JobBinding};
 pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
+pub use heartbeat::Heartbeat;
 pub use markdown::to_telegram_html;
 pub use policy::ToolPolicy;
 pub use prompts::{PromptContext, build_system_prompt};

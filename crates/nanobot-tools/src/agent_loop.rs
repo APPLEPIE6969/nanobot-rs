@@ -195,6 +195,16 @@ impl AgentLoop {
         &self.config.model
     }
 
+    /// The provider this loop talks to.
+    ///
+    /// Exposed for the things that need a model call *outside* a turn — the
+    /// heartbeat's notification gate, most of all. The gate has to be a
+    /// separate call with a separate tool, or a heartbeat could deliver
+    /// something the gate never approved.
+    pub fn provider(&self) -> &dyn nanobot_provider::Provider {
+        self.provider.as_ref()
+    }
+
     /// Resolves the session key for an inbound message.
     ///
     /// Precedence is explicit: an override from the channel wins, then the

@@ -141,6 +141,43 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("  cron: {cron_count} job(s)");
     }
 
+    // The heartbeat: a periodic check that speaks only when it has something
+    // worth saying. The tasks live in the workspace's HEARTBEAT.md; the
+    // notification gate decides whether the result is worth delivering.
+    if config.gateway.heartbeat.enabled {
+        let interval = config.gateway.heartbeat.interval_s.max(60);
+        let sessions = Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
+            &config_path,
+        )));
+        let enabled_channels: Vec<String> =
+            if nanobot_tools::telegram_channel::should_start(&config) {
+                vec!["telegram".to_string()]
+            } else {
+                Vec::new()
+            };
+        let heartbeat = Arc::new(nanobot_tools::Heartbeat::new(
+            agent.clone(),
+            bus.clone(),
+            workspace_root(&config),
+        ));
+        let stop = shutdown_tx.clone();
+        eprintln!("  heartbeat: every {interval}s");
+        tokio::spawn(async move {
+            let mut stop = stop;
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(interval)) => {}
+                    _ = stop.changed() => return,
+                }
+                // The target is picked fresh each time: the chat the user was
+                // last in is the one a background result belongs in.
+                let (channel, chat_id) = heartbeat.pick_target(&sessions, &enabled_channels);
+                heartbeat.with_target(channel, chat_id);
+                heartbeat.tick().await;
+            }
+        });
+    }
+
     eprintln!("nanobot gateway started (model {})", agent.model_name());
     eprintln!(
         "  sessions: {}",

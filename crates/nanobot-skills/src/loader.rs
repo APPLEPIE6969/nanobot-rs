@@ -71,7 +71,16 @@ impl SkillsLoader {
                 }
             }
         }
-        if let Some(builtin) = &self.builtin_dir {
+        // The built-ins are embedded, so they are always available. A user's
+        // own skill of the same name shadows one of ours, the same way a
+        // workspace skill shadows a plugin's.
+        if self.builtin_dir.is_none() {
+            for skill in crate::builtin::load() {
+                if seen.insert(skill.name.clone()) {
+                    skills.push(skill);
+                }
+            }
+        } else if let Some(builtin) = &self.builtin_dir {
             for skill in self.entries_in(builtin, SkillSource::Builtin) {
                 if seen.insert(skill.name.clone()) {
                     skills.push(skill);
@@ -205,6 +214,23 @@ impl SkillsLoader {
                 }
                 sections.push(lines.join("\n"));
             }
+        } else {
+            // The embedded built-ins have no file on disk, so their path is
+            // shown as the skill's own name.
+            let entries: Vec<&Skill> = all
+                .iter()
+                .filter(|skill| skill.source == SkillSource::Builtin)
+                .collect();
+            if !entries.is_empty() {
+                let mut lines = vec!["### Built-in skills".to_string()];
+                for skill in entries {
+                    lines.push(format!(
+                        "- **{}** — {}  `{}`",
+                        skill.name, skill.description, skill.name
+                    ));
+                }
+                sections.push(lines.join("\n"));
+            }
         }
         sections.join("\n\n")
     }
@@ -293,11 +319,9 @@ mod tests {
         write_skill(&root.join("skills"), "demo", "A demo.", "Do it.");
         let loader = SkillsLoader::new(&root, None, Vec::new());
 
-        let skills = loader.list_all();
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "demo");
-        assert_eq!(skills[0].description, "A demo.");
-        assert_eq!(skills[0].body, "Do it.");
+        let demo = loader.load("demo").expect("the skill");
+        assert_eq!(demo.description, "A demo.");
+        assert_eq!(demo.body, "Do it.");
     }
 
     #[test]
@@ -312,7 +336,7 @@ mod tests {
         )
         .expect("write");
         let loader = SkillsLoader::new(&root, None, Vec::new());
-        assert!(loader.list_all().is_empty());
+        assert!(loader.load("demo").is_none());
     }
 
     #[test]
@@ -329,11 +353,35 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_skills_are_always_available() {
+        let (root, _dir) = workspace();
+        let loader = SkillsLoader::new(&root, None, Vec::new());
+        let names: Vec<String> = loader.list_all().into_iter().map(|s| s.name).collect();
+        assert!(names.contains(&"cron".to_string()), "{names:?}");
+        assert!(names.contains(&"weather".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn a_workspace_skill_shadows_an_embedded_builtin_one() {
+        let (root, _dir) = workspace();
+        write_skill(&root.join("skills"), "cron", "The workspace one.", "w");
+        let loader = SkillsLoader::new(&root, None, Vec::new());
+
+        let crons: Vec<_> = loader
+            .list_all()
+            .into_iter()
+            .filter(|skill| skill.name == "cron")
+            .collect();
+        assert_eq!(crons.len(), 1);
+        assert_eq!(crons[0].description, "The workspace one.");
+    }
+
+    #[test]
     fn a_disabled_skill_is_not_listed() {
         let (root, _dir) = workspace();
         write_skill(&root.join("skills"), "demo", "A demo.", "Do it.");
         let loader = SkillsLoader::new(&root, None, vec!["demo".to_string()]);
-        assert!(loader.list_all().is_empty());
+        assert!(loader.load("demo").is_none());
     }
 
     #[test]
@@ -393,8 +441,14 @@ mod tests {
         .expect("write");
         let loader = SkillsLoader::new(&root, None, Vec::new());
 
-        assert_eq!(loader.list_all().len(), 1);
-        assert!(loader.list_available().is_empty());
+        assert!(loader.load("needs-git").is_some());
+        assert!(
+            !loader
+                .list_available()
+                .iter()
+                .any(|skill| skill.name == "needs-git"),
+            "a skill with a missing command was offered"
+        );
         let summary = loader.summary();
         assert!(summary.contains("unavailable"), "{summary}");
     }

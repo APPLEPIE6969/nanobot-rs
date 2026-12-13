@@ -14,9 +14,11 @@
 //! A message may also name a skill directly, with `$skill-name`. The skill's
 //! instructions are then loaded into the context for that turn.
 
+pub mod builtin;
 pub mod loader;
 pub mod types;
 
+pub use builtin::{BUILTINS, BuiltinSkill};
 pub use loader::SkillsLoader;
 pub use types::{
     Requires, Skill, SkillDocument, SkillMetadata, SkillSource, invoked_skills, parse_document,
