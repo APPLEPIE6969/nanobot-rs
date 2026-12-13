@@ -891,6 +891,20 @@ pub fn shared_tools_with_cron(
     cron: Option<(Arc<nanobot_cron::CronService>, String)>,
     skills: Option<Arc<nanobot_skills::SkillsLoader>>,
 ) -> Arc<ToolRegistry> {
+    shared_tools_with_cron_and(policy, cron, skills, Vec::new())
+}
+
+/// The tools the loop should see, with the cron and skill tools, and any
+/// tools the caller has of its own.
+///
+/// The extra tools are registered last, so they come after the built-ins in
+/// the registry's order — which is what the model sees.
+pub fn shared_tools_with_cron_and(
+    policy: crate::policy::ToolPolicy,
+    cron: Option<(Arc<nanobot_cron::CronService>, String)>,
+    skills: Option<Arc<nanobot_skills::SkillsLoader>>,
+    extra: Vec<crate::SharedTool>,
+) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     for tool in crate::read_only_tools(
         &policy.workspace,
@@ -942,6 +956,9 @@ pub fn shared_tools_with_cron(
             user_agent,
             client,
         )));
+    }
+    for tool in extra {
+        registry.register(tool);
     }
     Arc::new(registry)
 }

@@ -57,7 +57,7 @@ scope that the WebUI can switch, and a system sandbox. `nanobot-security`'s
 | Tool | Lines | Notes |
 |---|---|---|
 | `web.py` | 1,216 | **done**: `web_fetch` + `web_search`. Local extraction, not the Jina Reader. |
-| `mcp.py` | 1,497 | MCP client. Plan says `rmcp` 3.5.x. |
+| `mcp.py` | 1,497 | **done**: an `nanobot-mcp` crate on the official Rust SDK (`rmcp` 3.13), with stdio and streamable-HTTP transports. Each server's tools become tools the model may call. Not done: the OAuth flow, and the resources and prompts wrappers. |
 | `shell.py` | 1,059 | needs Windows job-object handling upstream. |
 | `search.py` | 845 | |
 | `exec_session.py` | 675 | |

@@ -1,0 +1,66 @@
+[package]
+name = "nanobot-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "MCP client for nanobot-rs: stdio and streamable-HTTP servers, exposed as tools."
+
+[dependencies]
+nanobot-config.workspace = true
+nanobot-tools.workspace = true
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true }
+futures.workspace = true
+
+# The official Rust MCP SDK.
+#
+# The transport is rmcp's, not ours: the protocol is a moving target and a
+# hand-rolled client is a permanent source of protocol bugs.
+#
+# The feature set is deliberately narrow. `server` is not enabled — this is a
+# client — and rmcp's own HTTP client is not enabled either, because it would
+# pull in a second `reqwest` (and therefore a second copy of the TLS root
+# store, about six megabytes resident) beside the one this process already has.
+# The HTTP transport is driven by our own client instead: see `http.rs`.
+rmcp = { version = "3.13", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client",
+    "chrono",
+] }
+
+# The HTTP types rmcp's client interface is expressed in.
+http = "1"
+sse-stream = "0.2"
+reqwest.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The crate depends on itself with the test-fixture feature, so the fake MCP
+# server is built when the tests run and not otherwise. Cargo allows a
+# package to dev-depend on itself; the purpose here is exactly this feature
+# unification.
+nanobot-mcp = { path = ".", features = ["test-fixture"] }
+
+# The fake MCP server the integration test drives.
+#
+# It is a separate binary so the test can start it as a child process, which
+# is what the stdio transport actually does. The feature keeps it out of a
+# release build: `cargo build --workspace --release` should not produce a
+# test fixture.
+[[bin]]
+name = "fake-mcp-server"
+path = "src/bin/fake-mcp-server.rs"
+required-features = ["test-fixture"]
+
+[features]
+# Builds the fake MCP server used by the integration tests.
+test-fixture = []

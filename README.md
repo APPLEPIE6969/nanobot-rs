@@ -129,6 +129,23 @@ Windows), or from `-c <path>`.
   every provider, so a compatible gateway or a proxy works too.
 - **`service.name`** — the Windows service name, remembered so
   `nanobot service start` addresses the same service without a flag.
+- **`tools.mcpServers`** — MCP servers the agent may use. A `command` means
+  stdio, a `url` means streamable HTTP:
+
+  ```json
+  {
+    "tools": {
+      "mcpServers": {
+        "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+        "remote": { "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ..." } }
+      }
+    }
+  }
+  ```
+
+  Each server's tools become tools the model may call, named
+  `mcp_<server>_<tool>`. A server that cannot be reached is skipped and named
+  in the log — it does not stop the agent from running.
 
 ## Run
 
@@ -292,6 +309,9 @@ addresses all of them, not five replies.
 - **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `web_fetch`,
   `web_search`, with adjacent-call batching and schema validation matching
   upstream's `cast_params`.
+- **MCP** — the agent can drive other people's tools. Point it at an MCP
+  server over stdio or HTTP and the server's tools become tools the model may
+  call. A server that is down is skipped, not fatal.
 - **A security policy, not just a hope** — an SSRF guard that resolves a
   hostname and checks the addresses it resolves to, and a workspace-boundary
   policy for the file tools. `tools.restrictToWorkspace` confines the file
@@ -315,8 +335,8 @@ addresses all of them, not five replies.
 ## What does not
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
-of the tools, all channels but Telegram, no MCP, no subagents, no web UI, no
-audio, no plugins.
+of the tools, all channels but Telegram, no subagents, no web UI, no audio, no
+plugins.
 
 ---
 

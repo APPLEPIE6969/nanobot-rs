@@ -56,6 +56,26 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A dependency's own HTTP client is a second TLS root store
+
+rmcp — the official Rust MCP SDK — ships its own `reqwest` integration. It
+depends on `reqwest` 0.13; this workspace is on 0.12. Enabling the feature
+would put two `reqwest` versions in the dependency graph, and therefore two
+TLS root stores, about six megabytes resident, in a process held to an
+idle-RSS budget. The gateway would have paid for MCP whether or not an MCP
+server was configured.
+
+The fix is to leave rmcp's `reqwest` feature off and drive its HTTP transport
+from our own client, through the `StreamableHttpClient` trait it exposes for
+exactly this purpose. The cost is two direct dependencies (`http` and
+`sse-stream`) and about a hundred lines that move bytes. The saving is six
+megabytes that a gateway which never talks to an MCP server would otherwise
+carry forever.
+
+Generalisable: a dependency that brings its own HTTP client does not just
+bring a client. In a process with an RSS budget, every "just one more" is a
+TLS root store.
+
 ### A gate that fails open interrupts the user with things nobody asked for
 
 The heartbeat's notification gate is a second model call that decides whether

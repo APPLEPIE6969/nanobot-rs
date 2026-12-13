@@ -11,7 +11,7 @@ use crate::Cli;
 use nanobot_bus::MessageBus;
 use nanobot_config::{Config, paths};
 use nanobot_provider::Provider;
-use nanobot_tools::{AgentLoop, Gateway, LoopConfig, shared_tools_with_cron};
+use nanobot_tools::{AgentLoop, Gateway, LoopConfig, shared_tools_with_cron_and};
 use std::sync::Arc;
 
 /// Starts the gateway and runs it until Ctrl-C.
@@ -74,6 +74,27 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             configured.to_string()
         }
     };
+    // The MCP servers. Connected before the registry is built, because a
+    // server's tools have to be in the registry: an agent that cannot see a
+    // tool cannot be asked to use it.
+    //
+    // A server that cannot be reached is skipped, not fatal. One broken MCP
+    // server must not stop the agent from running.
+    let mut mcp = nanobot_mcp::McpManager::new();
+    mcp.connect_all(&config.tools.mcp_servers)
+        .await
+        .unwrap_or_else(|err| {
+            eprintln!("  mcp: not started ({err})");
+        });
+    let mcp_tools = mcp.tools().await;
+    if !mcp_tools.is_empty() {
+        eprintln!(
+            "  mcp: {} tool(s) from {} server(s)",
+            mcp_tools.len(),
+            mcp.servers().len()
+        );
+    }
+
     // The skills, discovered from the workspace's own `skills` directory.
     let skills = Arc::new(nanobot_skills::SkillsLoader::new(
         workspace_root(&config),
@@ -89,13 +110,14 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             &config_path,
         ))),
         provider,
-        shared_tools_with_cron(
+        shared_tools_with_cron_and(
             nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
                 .with_extra_read_root(media_root.clone()),
             cron_service
                 .clone()
                 .map(|service| (service, timezone.clone())),
             Some(skills.clone()),
+            mcp_tools,
         ),
         LoopConfig {
             model,

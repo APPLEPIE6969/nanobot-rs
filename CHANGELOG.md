@@ -184,6 +184,47 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - MCP: the agent can drive other people's tools
+
+A new `nanobot-mcp` crate speaks the Model Context Protocol, so the agent can
+use tools it does not have built in. Each server's tools become tools the
+model may call, named `mcp_<server>_<tool>`.
+
+**The transport is rmcp's, not ours.** MCP is a moving protocol — a new spec
+revision every few months — and a hand-rolled client is a permanent source of
+protocol bugs. The official Rust SDK does the talking, at version 3.13 rather
+than the 3.5 the plan named: rmcp kept releasing, and the plan's research was
+four months old.
+
+**One HTTP client, not two.** rmcp ships its own `reqwest` integration, which
+would have sat beside the `reqwest` this process already has. Two clients
+means two TLS root stores — about six megabytes resident — and two connection
+pools, in a process held to an idle-RSS budget. So rmcp's HTTP transport is
+driven by *our* client instead, and rmcp's `reqwest` feature is not enabled
+at all.
+
+**A server that cannot be reached is skipped, not fatal.** One broken MCP
+server must not stop the agent from running. The failure is *named* in the
+log, because "the agent did not have the tool" and "the tool server was
+down" are different problems with different fixes.
+
+Both transports are supported: `stdio` (a command to run) and streamable HTTP
+(a URL). The transport is inferred from the configuration when it is not
+stated — a `command` means stdio, a `url` means HTTP.
+
+Verified live, through the API, against a real MCP server process:
+
+```
+mcp: 1 tool(s) from 1 server(s)
+the agent calls mcp_fake_echo      -> "echo: PLATYPUS"
+```
+
+And the integration tests cover the path that matters: connect, list the
+tools, call one, read the result — against a child process speaking the real
+stdio protocol.
+
+fmt, clippy -D warnings, build clean; 1163 tests pass.
+
 ## 13-12-2026 - Local triggers, and the commands that look at the instance
 
 **Local triggers.** A trigger is a named prompt bound to a chat. Where a cron

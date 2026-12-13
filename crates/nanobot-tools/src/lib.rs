@@ -27,6 +27,7 @@ pub mod write;
 
 pub use agent_loop::{
     AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools, shared_tools_with_cron,
+    shared_tools_with_cron_and,
 };
 pub use cron_runner::{CronRunner, CronTool, JobBinding};
 pub use filesystem::read_only_tools;
