@@ -369,9 +369,7 @@ fn request_stop(pid: u32) {
     #[cfg(not(windows))]
     {
         // `SIGTERM` is the polite request: the gateway drains and exits.
-        unsafe {
-            libc_kill(pid as i32, 15);
-        }
+        send_signal(pid as i32, 15);
     }
 }
 
@@ -387,9 +385,7 @@ fn kill(pid: u32) {
     }
     #[cfg(not(windows))]
     {
-        unsafe {
-            libc_kill(pid as i32, 9);
-        }
+        send_signal(pid as i32, 9);
     }
 }
 
@@ -418,13 +414,18 @@ fn detach(command: &mut std::process::Command) {
 /// Only the two signals this module uses are supported: `SIGTERM` and
 /// `SIGKILL`. The crate `libc` is not a dependency, and the two values are
 /// the same on every Unix this port runs on.
+///
+/// Rust 2024 requires the `extern` block to be `unsafe`, and the call inside
+/// it to be in an `unsafe` block as well. Both are easy to miss, and neither
+/// is compiled on Windows.
 #[cfg(unix)]
-unsafe fn libc_kill(pid: i32, signal: i32) -> i32 {
-    // Rust 2024 requires the `extern` block itself to be unsafe.
+fn send_signal(pid: i32, signal: i32) {
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
-    kill(pid, signal)
+    unsafe {
+        kill(pid, signal);
+    }
 }
 
 #[cfg(test)]

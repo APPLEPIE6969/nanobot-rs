@@ -515,6 +515,10 @@ extern "C" { fn kill(pid: i32, sig: i32) -> i32; }   // does not compile
 unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }   // does
 ```
 
+— **and** the call inside it needs an `unsafe` block as well. The first fix
+addressed the block and the compiler then complained about the call. Two
+errors from one change, and neither of them visible on Windows.
+
 On Windows — the development machine — that branch is not compiled at all,
 so `cargo build`, `cargo clippy` and `cargo test` were all green. The failure
 appeared on the Linux CI runner, and on five jobs at once.
