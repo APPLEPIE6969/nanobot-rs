@@ -44,6 +44,10 @@ is expected in, and the model to use when the user has not chosen one. A test
 asserts that every provider with an environment variable also has a default
 model — it caught two that did not.
 
+One of the new tests read the environment to decide how many steps were left to
+do, and passed locally — where the key is set from `.env` — and failed on CI,
+where it is not. The function now takes the answer as an argument.
+
 Verified, on a scratch directory with a brand-new config:
 
 ```

@@ -250,6 +250,21 @@ must not become a silent whole-file replacement.
 
 ## Config
 
+### A test that reads the environment is a test that depends on the machine
+
+The onboarding tests asserted how many steps "still to do" were left, and one
+of the steps is "set NVIDIA_API_KEY in your environment". Locally the key is
+set — from the `.env` — so the step was absent and the test passed. On the CI
+runner the key is not set, so the step was there and the test failed.
+
+The function was reading the environment to decide what to report. It now takes
+whether the key is set as an argument, which makes the answer a function of its
+inputs and the test independent of the machine.
+
+Generalisable: a test that reads the environment passes or fails depending on
+where it runs. Reading the environment is fine in *production* code; a test
+that depends on it is a test that will fail somewhere else.
+
 ### A setup routine that overwrites the config takes the credentials with it
 
 `nanobot onboard` writes the config, so the first thing it has to get right is

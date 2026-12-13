@@ -140,7 +140,12 @@ pub fn run(cli: &Cli, wizard: bool) -> Result<OnboardOutcome, Box<dyn std::error
     paths::ensure_runtime_dirs(&config_path, &workspace)?;
 
     let telegram = telegram_token().is_some();
-    let remaining = remaining_steps(&provider, &model, telegram);
+    let key_is_set = provider
+        .as_deref()
+        .and_then(registry::env_var_for)
+        .map(key_is_set)
+        .unwrap_or(false);
+    let remaining = remaining_steps(&provider, &model, telegram, key_is_set);
 
     Ok(OnboardOutcome {
         config_path,
@@ -344,16 +349,21 @@ fn telegram_token() -> Option<String> {
 }
 
 /// What the user still has to do.
+///
+/// Takes whether the key is already set as an argument rather than reading the
+/// environment, so the answer is a function of its inputs — and so the test
+/// does not depend on what happens to be exported on the machine running it.
 fn remaining_steps(
     provider: &Option<String>,
     model: &Option<String>,
     telegram: bool,
+    key_is_set: bool,
 ) -> Vec<String> {
     let mut steps = Vec::new();
     match provider {
         Some(name) => {
-            if let Some(variable) = registry::env_var_for(name) {
-                if !key_is_set(variable) {
+            if !key_is_set {
+                if let Some(variable) = registry::env_var_for(name) {
                     steps.push(format!(
                         "Set {variable} in your environment or in .env — the config references it, \
                          it does not contain it."
@@ -447,24 +457,46 @@ mod tests {
 
     #[test]
     fn the_remaining_steps_name_the_variable_to_set() {
-        let steps = remaining_steps(&Some("nvidia".to_string()), &Some("m".to_string()), true);
+        let steps = remaining_steps(
+            &Some("nvidia".to_string()),
+            &Some("m".to_string()),
+            true,
+            true,
+        );
         assert!(steps.is_empty(), "{steps:?}");
 
-        let steps = remaining_steps(&Some("nvidia".to_string()), &Some("m".to_string()), false);
+        let steps = remaining_steps(
+            &Some("nvidia".to_string()),
+            &Some("m".to_string()),
+            true,
+            false,
+        );
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        assert!(steps[0].contains("NVIDIA_API_KEY"), "{steps:?}");
+    }
+
+    #[test]
+    fn a_missing_telegram_token_is_named() {
+        let steps = remaining_steps(
+            &Some("nvidia".to_string()),
+            &Some("m".to_string()),
+            false,
+            true,
+        );
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!(steps[0].contains("TELEGRAM_BOT_TOKEN"), "{steps:?}");
     }
 
     #[test]
     fn a_missing_provider_says_how_to_choose_one() {
-        let steps = remaining_steps(&None, &None, false);
+        let steps = remaining_steps(&None, &None, false, false);
         assert_eq!(steps.len(), 3, "{steps:?}");
         assert!(steps[0].contains("--wizard"), "{steps:?}");
     }
 
     #[test]
     fn a_missing_model_says_how_to_choose_one() {
-        let steps = remaining_steps(&Some("nvidia".to_string()), &None, true);
+        let steps = remaining_steps(&Some("nvidia".to_string()), &None, true, true);
         assert_eq!(steps.len(), 1, "{steps:?}");
         assert!(steps[0].contains("--wizard"), "{steps:?}");
     }
