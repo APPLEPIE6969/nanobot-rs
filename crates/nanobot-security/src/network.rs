@@ -186,6 +186,23 @@ impl NetworkPolicy {
         self
     }
 
+    /// Whether an address the process actually connected to is acceptable.
+    ///
+    /// The second line of defence, checked after the connection rather than
+    /// before it: the hostname was resolved once for the check and again when
+    /// the socket opened, and the two answers can differ.
+    ///
+    /// The loopback exemption applies here too. A target that was permitted
+    /// because it is loopback has to stay permitted once the peer address is
+    /// known — otherwise the check refuses a request it just allowed, and the
+    /// message names an address the caller never asked for.
+    pub fn allows_peer(&self, address: &IpAddr) -> bool {
+        if self.allow_loopback && normalize(*address).is_loopback() {
+            return true;
+        }
+        !self.is_blocked(address)
+    }
+
     /// Whether an address is inside a blocked range.
     ///
     /// The allow-list is checked first: a range the user named explicitly
@@ -529,6 +546,26 @@ mod tests {
     fn a_mapped_public_address_is_not_blocked() {
         let mapped: IpAddr = "::ffff:8.8.8.8".parse().expect("address");
         assert!(!policy().is_blocked(&mapped));
+    }
+
+    #[test]
+    fn a_loopback_peer_is_allowed_when_loopback_is_enabled() {
+        // The peer check is the second line of defence, and it has to have the
+        // same exemptions as the first. A target permitted because it is
+        // loopback must stay permitted once the peer address is known.
+        let p = NetworkPolicy::new().with_loopback(true);
+        let peer: IpAddr = "127.0.0.1".parse().expect("address");
+        assert!(p.allows_peer(&peer));
+
+        let strict = NetworkPolicy::new();
+        assert!(!strict.allows_peer(&peer));
+    }
+
+    #[test]
+    fn a_private_peer_is_refused_even_when_loopback_is_enabled() {
+        let p = NetworkPolicy::new().with_loopback(true);
+        let peer: IpAddr = "10.1.2.3".parse().expect("address");
+        assert!(!p.allows_peer(&peer));
     }
 
     #[test]

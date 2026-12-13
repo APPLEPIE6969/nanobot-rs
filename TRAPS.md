@@ -98,6 +98,26 @@ model that believes the refusal is temporary will try a shell command next,
 and the shell has its own rules, and the boundary is now a suggestion rather
 than a boundary.
 
+### The second check has to have the same exemptions as the first
+
+The SSRF guard checks the hostname's resolved addresses before the request, and
+the connection's *actual peer address* after it. The second check catches a name
+that resolved differently the second time.
+
+The peer check did not have the loopback exemption the first one had. A
+target permitted because it was loopback was therefore refused after the
+connection — with a message naming an address the caller never asked for:
+
+> Blocked: 127.0.0.1 connects to private/internal address 127.0.0.1
+
+The finding came from a test that reached a fake server on loopback, which is
+what loopback is for.
+
+Generalisable: when one check is layered on another, the layers must agree
+about what is allowed. A second line of defence that disagrees with the first
+is not defence — it is a different policy, applied at a moment the caller
+cannot see.
+
 ### A URL is checked after it is resolved, not before it is read
 
 `http://evil.test` and `http://127.0.0.1` are the same request as far as the

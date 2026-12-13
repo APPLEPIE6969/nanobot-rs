@@ -228,7 +228,7 @@ impl WebFetch {
             // check and to a private one when the socket is opened; this is
             // the check that closes that window.
             if let Some(peer) = response.remote_addr() {
-                if self.policy.is_blocked(&peer.ip()) {
+                if !self.policy.allows_peer(&peer.ip()) {
                     return Err(format!(
                         "URL validation failed: Blocked: {} connects to private/internal address {}",
                         target.host,
@@ -468,7 +468,7 @@ impl WebSearch {
             .map_err(|err| format!("DuckDuckGo search failed: {err}"))?;
 
         if let Some(peer) = response.remote_addr() {
-            if self.policy.is_blocked(&peer.ip()) {
+            if !self.policy.allows_peer(&peer.ip()) {
                 return Err("search endpoint resolved to a private address".to_string());
             }
         }
@@ -862,9 +862,301 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        SearchResult, attribute, format_results, looks_like_html, parse_duckduckgo, percent_decode,
-        unwrap_duckduckgo_url,
+        SearchResult, WebFetch, WebSearch, attribute, format_results, looks_like_html,
+        parse_duckduckgo, percent_decode, unwrap_duckduckgo_url,
     };
+    use nanobot_config::{WebFetchConfig, WebSearchConfig};
+    use nanobot_security::NetworkPolicy;
+    use serde_json::json;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// Calls the tool's `execute` through the trait, so the test exercises the
+    /// same path the agent does.
+    use crate::tool::Tool;
+
+    /// A tiny HTTP server that answers with canned responses.
+    ///
+    /// The web tools are the one part of this crate that cannot be tested
+    /// without a socket, and a socket is exactly what they talk to. Loopback
+    /// has to be allowed explicitly, which is itself worth asserting: the
+    /// guard blocks it by default.
+    struct FakeWeb {
+        base_url: String,
+        shutdown: tokio::sync::watch::Sender<bool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl FakeWeb {
+        /// Starts a server. `replies` is `(path, status, location, body)`.
+        ///
+        /// An empty `location` means no `Location` header, which is how a
+        /// redirect is told apart from a plain error page.
+        fn start(replies: Vec<(&str, &str, &str, &str)>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let base_url = format!("http://{addr}");
+            let replies = Arc::new(Mutex::new(
+                replies
+                    .into_iter()
+                    .map(|(path, status, location, body)| {
+                        (
+                            path.to_string(),
+                            status.to_string(),
+                            location.to_string(),
+                            body.to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ));
+            let (shutdown, rx) = tokio::sync::watch::channel(false);
+            let replies_c = replies.clone();
+            let handle = std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if *rx.borrow() {
+                        return;
+                    }
+                    let Ok(mut stream) = stream else { continue };
+                    let Some(request) = read_request(&mut stream) else {
+                        continue;
+                    };
+                    let (status, location, body) = {
+                        let mut list = replies_c.lock().unwrap();
+                        match list
+                            .iter()
+                            .position(|(path, _, _, _)| request.contains(path))
+                        {
+                            Some(i) => {
+                                let (_, s, l, b) = list.remove(i);
+                                (s, l, b)
+                            }
+                            None => ("404".to_string(), String::new(), "not found".to_string()),
+                        }
+                    };
+                    let location_header = if location.is_empty() {
+                        String::new()
+                    } else {
+                        format!("Location: {location}\r\n")
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} OK\r\n{location_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            Self {
+                base_url,
+                shutdown,
+                handle: Some(handle),
+            }
+        }
+
+        /// The URL of a path on this server.
+        fn url(&self, path: &str) -> String {
+            format!("{}{path}", self.base_url)
+        }
+    }
+
+    impl Drop for FakeWeb {
+        fn drop(&mut self) {
+            let _ = self.shutdown.send(true);
+            let _ = std::net::TcpStream::connect(
+                self.base_url.trim_start_matches("http://").to_string(),
+            );
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    /// Reads the request, so the server can route on the path.
+    ///
+    /// Blocking with a timeout, and read until the headers end: a single
+    /// `read` on a socket that has not been scheduled yet returns nothing, and
+    /// the server would answer an empty request.
+    fn read_request(stream: &mut std::net::TcpStream) -> Option<String> {
+        stream.set_nonblocking(false).ok()?;
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .ok()?;
+        let mut raw: Vec<u8> = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            if stream.read(&mut byte).ok()? == 0 {
+                break;
+            }
+            raw.push(byte[0]);
+            if raw.len() >= 4 && &raw[raw.len() - 4..] == b"\r\n\r\n" {
+                break;
+            }
+        }
+        Some(String::from_utf8_lossy(&raw).to_string())
+    }
+
+    /// A policy that allows loopback, so the fake server can be reached.
+    fn local_policy() -> NetworkPolicy {
+        NetworkPolicy::new().with_loopback(true)
+    }
+
+    #[tokio::test]
+    async fn a_page_is_fetched_and_reduced_to_its_text() {
+        let fake = FakeWeb::start(vec![(
+            "/page",
+            "200",
+            "",
+            "<html><head><style>b{}</style></head><body><h1>Title</h1><p>Body & more</p></body></html>",
+        )]);
+        let tool = WebFetch::new(local_policy(), WebFetchConfig::default(), String::new());
+
+        let result = tool.execute(json!({ "url": fake.url("/page") })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("Title"), "{}", result.content);
+        assert!(result.content.contains("Body & more"), "{}", result.content);
+        // The style body is code, not prose.
+        assert!(!result.content.contains("color"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_plain_text_response_is_returned_as_it_is() {
+        let fake = FakeWeb::start(vec![("/notes.txt", "200", "", "just words")]);
+        let tool = WebFetch::new(local_policy(), WebFetchConfig::default(), String::new());
+
+        let result = tool.execute(json!({ "url": fake.url("/notes.txt") })).await;
+
+        assert_eq!(result.content, "just words");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_followed() {
+        let fake = FakeWeb::start(vec![
+            ("/from", "302", "/to", ""),
+            ("/to", "200", "", "arrived"),
+        ]);
+        let tool = WebFetch::new(local_policy(), WebFetchConfig::default(), String::new());
+
+        let result = tool.execute(json!({ "url": fake.url("/from") })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("arrived"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_missing_page_is_reported_as_an_http_error() {
+        let fake = FakeWeb::start(vec![]);
+        let tool = WebFetch::new(local_policy(), WebFetchConfig::default(), String::new());
+
+        let result = tool.execute(json!({ "url": fake.url("/missing") })).await;
+
+        // The failure is reported as content, not as a tool error: the model
+        // has to be able to read it and decide what to do.
+        assert!(result.content.contains("404"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_loopback_target_is_refused_by_default() {
+        // The guard's default matters: a bot that can fetch `127.0.0.1` can
+        // reach whatever else is listening on the machine.
+        let tool = WebFetch::new(
+            NetworkPolicy::new(),
+            WebFetchConfig::default(),
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "url": "http://127.0.0.1:9/x" })).await;
+
+        assert!(
+            result.content.contains("URL validation failed"),
+            "{}",
+            result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_with_no_url_is_refused() {
+        let tool = WebFetch::new(
+            NetworkPolicy::new(),
+            WebFetchConfig::default(),
+            String::new(),
+        );
+
+        let result = tool.execute(json!({})).await;
+
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("url is required"),
+            "{}",
+            result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_is_truncated_at_the_requested_length() {
+        let fake = FakeWeb::start(vec![("/long", "200", "", &"x".repeat(5000))]);
+        let tool = WebFetch::new(local_policy(), WebFetchConfig::default(), String::new());
+
+        let result = tool
+            .execute(json!({ "url": fake.url("/long"), "maxChars": 200 }))
+            .await;
+
+        assert!(result.content.contains("[truncated]"), "{}", result.content);
+        assert!(result.content.len() < 500, "{}", result.content.len());
+    }
+
+    #[tokio::test]
+    async fn a_search_with_no_query_is_refused() {
+        let tool = WebSearch::new(
+            NetworkPolicy::new(),
+            WebSearchConfig::default(),
+            String::new(),
+        );
+
+        let result = tool.execute(json!({})).await;
+
+        assert!(result.is_error);
+        assert!(
+            result.content.contains("query is required"),
+            "{}",
+            result.content
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_search_provider_is_refused_by_name() {
+        let tool = WebSearch::new(
+            NetworkPolicy::new(),
+            WebSearchConfig {
+                provider: "altavista".to_string(),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x" })).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("altavista"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn a_search_provider_that_needs_a_key_says_which_one() {
+        let tool = WebSearch::new(
+            NetworkPolicy::new(),
+            WebSearchConfig {
+                provider: "brave".to_string(),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x" })).await;
+
+        assert!(result.is_error);
+        assert!(result.content.contains("apiKey"), "{}", result.content);
+    }
 
     #[test]
     fn an_attribute_is_read_out_of_a_tag() {

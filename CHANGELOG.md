@@ -16,6 +16,28 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Test the web tools against a real socket, and fix the peer check
+
+The web tools were the one part of the new code with almost no coverage —
+28% — because every path in them needs a network. They now run against a
+local HTTP server: the page is fetched and reduced to text, a plain-text
+response comes back as it is, a redirect is followed, a missing page is
+reported, the output is truncated at the requested length, and the failures
+say what they are.
+
+**The peer-address check did not have the loopback exemption the first check
+had.** A target permitted because it was loopback was refused *after* the
+connection, with a message naming an address the caller never asked for:
+
+> Blocked: 127.0.0.1 connects to private/internal address 127.0.0.1
+
+The finding came from a test reaching a fake server on loopback, which is
+what loopback is for. When one check is layered on another, the layers have to
+agree about what is allowed — a second line of defence that disagrees with the
+first is a different policy, applied at a moment the caller cannot see.
+
+fmt, clippy -D warnings, build clean; 993 tests pass.
+
 ## 13-12-2026 - Pairing: add a chat without editing the config
 
 A new `nanobot-pairing` crate holds the store. An unknown sender who messages
