@@ -16,6 +16,33 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Fix what CI found: four advisories and a broken step on Windows
+
+CI caught four things, three of them real.
+
+**Four dependency advisories.** `serde_json` 1.0.151 had three (a boolean map
+key that can produce a non-UTF-8 error message, `RawValue` deserialized from a
+`Map` skipping JSON validation, and a stack overflow from deeply nested
+`RawValue`), and `url` 2.5.8 had one (a stack overflow in `Url::origin()` on
+nested `blob:` URLs — a function this project does not call, but the fix is
+available and there is no reason to sit on the vulnerable version). The
+lockfile moves to `serde_json` 1.0.157 and `url` 2.5.9.
+
+**The toolchain step failed on Windows.** The step that reads the pinned
+compiler out of `rust-toolchain.toml` ran under the platform's default shell.
+On Ubuntu and macOS that is bash and the step worked. On Windows it is
+PowerShell, where `grep` is an alias for `Select-String` and `cut` does not
+exist — so the step produced an empty channel and the toolchain action failed
+with "toolchain is a required input". The step now asks for bash explicitly
+on every platform.
+
+**The machine-path check matched a comment of its own.** The new
+`nanobot-security` code explained why paths are compared case-insensitively on
+Windows, and the explanation used a literal user-directory path as its
+example. The check is right and the comment was wrong: a repository that
+refuses machine-specific paths should not contain one, not even as an example
+of one.
+
 ## 13-12-2026 - Accept uploads through the API
 
 `POST /v1/chat/completions` now takes an image or a file two ways: as a

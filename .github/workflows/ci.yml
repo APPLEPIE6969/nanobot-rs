@@ -40,6 +40,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Read the pinned toolchain
         id: pin
+        # Bash on every platform, including Windows. The default shell there
+        # is PowerShell, where grep is an alias for Select-String and cut
+        # does not exist -- so the step produced an empty channel and the
+        # toolchain action failed with "toolchain is a required input".
+        shell: bash
         run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -75,6 +80,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Read the pinned toolchain
         id: pin
+        # Bash on every platform, including Windows. The default shell there
+        # is PowerShell, where grep is an alias for Select-String and cut
+        # does not exist -- so the step produced an empty channel and the
+        # toolchain action failed with "toolchain is a required input".
+        shell: bash
         run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -99,6 +109,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Read the pinned toolchain
         id: pin
+        # Bash on every platform, including Windows. The default shell there
+        # is PowerShell, where grep is an alias for Select-String and cut
+        # does not exist -- so the step produced an empty channel and the
+        # toolchain action failed with "toolchain is a required input".
+        shell: bash
         run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -157,6 +172,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Read the pinned toolchain
         id: pin
+        # Bash on every platform, including Windows. The default shell there
+        # is PowerShell, where grep is an alias for Select-String and cut
+        # does not exist -- so the step produced an empty channel and the
+        # toolchain action failed with "toolchain is a required input".
+        shell: bash
         run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:

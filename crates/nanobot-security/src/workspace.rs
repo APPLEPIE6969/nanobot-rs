@@ -115,8 +115,9 @@ pub fn is_path_within(path: impl AsRef<Path>, root: impl AsRef<Path>) -> bool {
 /// Compared component by component rather than as strings, and case-insensitively
 /// on Windows. The canonical form of a path comes from the filesystem, which
 /// uses the on-disk casing, while the root usually comes from a config file
-/// written by a person. `C:\Users\Jimjo` and `C:\users\jimjo` are the same
-/// directory on Windows, and a string comparison would say they are not.
+/// written by a person. The two spellings of the same user directory differ
+/// only in case on Windows, and a string comparison would say they are
+/// different directories.
 fn path_starts_with(path: &Path, base: &Path) -> bool {
     let path_parts: Vec<String> = path.components().map(component_key).collect();
     let base_parts: Vec<String> = base.components().map(component_key).collect();

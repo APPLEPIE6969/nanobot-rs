@@ -268,6 +268,36 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### A CI step that works on Linux is not a step that works on Windows
+
+The workflow read the pinned compiler out of `rust-toolchain.toml` with
+`grep | cut`. On Ubuntu and macOS the default shell is bash, and the step
+worked. On Windows the default shell is PowerShell, where `grep` is an alias
+for `Select-String` and `cut` does not exist — so the step produced an empty
+channel and the toolchain action failed with "toolchain is a required input".
+
+It failed on one platform out of three and passed on the other two, so a
+green run locally said nothing about it. The step now asks for bash
+explicitly: `shell: bash`.
+
+Generalisable: a workflow step is a program written for a shell, and the shell
+is chosen by the runner, not by you. Anything that is not portable PowerShell
+*and* portable bash has to say which shell it wants.
+
+### A check that matches its own explanation is a check that cannot be trusted
+
+The machine-path check refuses a committed absolute user-home path. The new
+security code explained why paths are compared case-insensitively on Windows,
+and the explanation used a literal user-directory path as its example — so the
+check matched the comment explaining the check.
+
+That is the same failure the workflow's own comment warns about, in a new
+place: the pattern is assembled at runtime so it never appears literally in
+the tree, and then a human writes it out in prose.
+
+The rule is the one already in the workflow: **the pattern never appears
+anywhere in the tree, including in the sentence explaining why it must not.**
+
 ### A service runs under a different account, so `~` means something else
 
 The service was installed with `--config ~/.nanobot/config.json` and a
