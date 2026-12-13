@@ -68,12 +68,28 @@ pub struct McpServer {
     service: Arc<tokio::sync::Mutex<RunningService<RoleClient, ()>>>,
     /// How long a call may take.
     timeout: Duration,
+    /// Which tools this server may contribute.
+    enabled_tools: Vec<String>,
 }
 
 impl McpServer {
     /// The server's name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Whether one of the server's tools is enabled.
+    ///
+    /// The list may name a tool by the server's own name for it, or by the
+    /// qualified `mcp_<server>_<tool>` name. Both are accepted because the
+    /// first is what the server's documentation says and the second is what
+    /// the model sees.
+    fn allows(&self, raw_name: &str, qualified: &str) -> bool {
+        self.enabled_tools.is_empty()
+            || self
+                .enabled_tools
+                .iter()
+                .any(|allowed| allowed == "*" || allowed == raw_name || allowed == qualified)
     }
 
     /// The tools the server offers.
@@ -282,6 +298,7 @@ impl McpManager {
             name: name.to_string(),
             service: Arc::new(tokio::sync::Mutex::new(service)),
             timeout,
+            enabled_tools: config.enabled_tools.clone(),
         })
     }
 
@@ -290,6 +307,10 @@ impl McpManager {
     /// The names are `mcp_<server>_<tool>`, sanitised: a model has to be able
     /// to type the name, and a server's tool names can contain characters a
     /// provider's function-name rules reject.
+    ///
+    /// A server's `enabledTools` list is honoured: `["*"]` means everything,
+    /// and any other list allows only the tools it names — by the server's own
+    /// name for the tool, or by the qualified `mcp_<server>_<tool>` name.
     pub async fn tools(&self) -> Vec<Arc<dyn Tool>> {
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();
         for server in &self.servers {
@@ -301,9 +322,18 @@ impl McpManager {
                 }
             };
             for tool in listed {
+                let qualified = qualified_name(&server.name, &tool.name);
+                if !server.allows(&tool.name, &qualified) {
+                    tracing::debug!(
+                        server = %server.name,
+                        tool = %tool.name,
+                        "the MCP tool is not enabled"
+                    );
+                    continue;
+                }
                 tools.push(Arc::new(McpToolWrapper {
                     server: server.clone(),
-                    name: qualified_name(&server.name, &tool.name),
+                    name: qualified,
                     description: tool.description.clone().unwrap_or_default().to_string(),
                     parameters: tool.input_schema.as_ref().clone(),
                     tool_name: tool.name.to_string(),

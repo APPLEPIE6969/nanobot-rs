@@ -184,6 +184,40 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - Subagents: the agent can hand a task to a nested agent
+
+A new `nanobot-subagent` crate. The agent gets a `spawn` tool: it hands over
+a task, the subagent works on it with its own tools, and the answer comes
+back.
+
+Two modes, and the difference matters:
+
+- **Background** (`wait` is false, the default). The agent gets an
+  acknowledgement immediately and the result is delivered to the chat when the
+  task finishes.
+- **Inline** (`wait` is true). The agent waits, and the result comes back as
+  the tool's output — for a consultation the current turn depends on.
+
+**There is a capacity limit.** Without one, a model that keeps spawning
+subagents would open an unbounded number of concurrent provider calls in a
+process held to an RSS budget, and the bill would arrive later. A spawn
+beyond the limit waits rather than failing.
+
+**A subagent cannot spawn a subagent.** Upstream loads the subagent's tools
+with a scope that excludes the spawn tool; here the rule is enforced where the
+tool actually is, with a task-local flag set while a subagent runs. The
+alternative — recursion bounded only by a depth limit — is a way to spend the
+user's money quietly.
+
+Verified live, through the API:
+
+```
+the agent spawns a subagent with wait=true   -> the subagent answered "SUB-OK"
+the transcript shows the tool call and its result
+```
+
+fmt, clippy -D warnings, build clean; 1174 tests pass.
+
 ## 13-12-2026 - MCP: the agent can drive other people's tools
 
 A new `nanobot-mcp` crate speaks the Model Context Protocol, so the agent can

@@ -80,20 +80,43 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     ));
     // The long-term memory.
     let memory = Arc::new(nanobot_memory::MemoryStore::new(workspace_root(&config)));
+
+    // The bus, built before the tools: a subagent's result comes back through
+    // it, and the spawn tool needs the manager that holds it.
+    let bus = nanobot_bus::MessageBus::new();
+
+    // The subagents. The manager is built before the registry because the
+    // registry holds the `spawn` tool and the spawn tool holds the manager;
+    // the registry slot breaks the cycle.
+    let subagents = Arc::new(nanobot_subagent::SubagentManager::new(
+        provider.clone(),
+        model.clone(),
+        workspace_root(&config),
+        bus.clone(),
+    ));
+    subagents.set_max_concurrent(config.agents.defaults.max_concurrent_subagents as usize);
+
+    let mut registry_tools = mcp_tools;
+    registry_tools.push(Arc::new(nanobot_subagent::SpawnTool::new(
+        subagents.clone(),
+    )));
+    let registry = shared_tools_with_cron_and(
+        nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
+            .with_extra_read_root(media_root.clone()),
+        cron_service
+            .clone()
+            .map(|service| (service, timezone.clone())),
+        Some(skills.clone()),
+        registry_tools,
+    );
+    subagents.with_registry(registry.clone());
+
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
         ))),
         provider,
-        shared_tools_with_cron_and(
-            nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
-                .with_extra_read_root(media_root.clone()),
-            cron_service
-                .clone()
-                .map(|service| (service, timezone.clone())),
-            Some(skills.clone()),
-            mcp_tools,
-        ),
+        registry,
         LoopConfig {
             model: model.clone(),
             temperature: Some(config.agents.defaults.temperature),
@@ -123,7 +146,6 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     // The cron runner, so a job scheduled from an API conversation fires. A
     // job that is stored but never runs is worse than no job at all.
-    let bus = nanobot_bus::MessageBus::new();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     if let Some(service) = cron_service.clone() {
         let runner = Arc::new(nanobot_tools::CronRunner::new(

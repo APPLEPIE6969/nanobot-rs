@@ -1167,6 +1167,7 @@ dependencies = [
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-skills",
+ "nanobot-subagent",
  "nanobot-tools",
  "nanobot-types",
  "serde_json",
@@ -1293,6 +1294,25 @@ dependencies = [
  "tempfile",
  "tracing",
  "yaml_serde",
+]
+
+[[package]]
+name = "nanobot-subagent"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "nanobot-bus",
+ "nanobot-config",
+ "nanobot-provider",
+ "nanobot-tools",
+ "nanobot-types",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

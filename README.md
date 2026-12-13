@@ -312,6 +312,8 @@ addresses all of them, not five replies.
 - **MCP** — the agent can drive other people's tools. Point it at an MCP
   server over stdio or HTTP and the server's tools become tools the model may
   call. A server that is down is skipped, not fatal.
+- **Subagents** — the agent can hand a task to a nested agent run and get the
+  answer back, in the background or inline.
 - **A security policy, not just a hope** — an SSRF guard that resolves a
   hostname and checks the addresses it resolves to, and a workspace-boundary
   policy for the file tools. `tools.restrictToWorkspace` confines the file
@@ -335,8 +337,7 @@ addresses all of them, not five replies.
 ## What does not
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
-of the tools, all channels but Telegram, no subagents, no web UI, no audio, no
-plugins.
+of the tools, all channels but Telegram, no web UI, no audio, no plugins.
 
 ---
 

@@ -73,7 +73,8 @@ scope that the WebUI can switch, and a system sandbox. `nanobot-security`'s
 | `sessions.py` | 205 | |
 | `file_state.py` | 140 | |
 | `cli_apps.py` | 140 | |
-| `spawn.py` | 94 | subagent spawn |
+| `spawn.py` | 94 | **done**: an `nanobot-subagent` crate with a `spawn` tool. Background or inline, a concurrency limit, and a subagent cannot spawn a subagent. |
+| `subagent_channel_display.py` | 57 | |
 
 Upstream also has `mcp_oauth.py` at **762 lines** — OAuth for MCP servers is a
 substantial subsystem, not a config flag.
@@ -141,7 +142,10 @@ Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
   against a live service registration: the machine this was built on refuses
   the UAC prompt, so the elevated path is exercised by unit tests only.
 - **Audio transcription** — 263 lines.
-- **Subagents** — `spawn.py`, `subagent_channel_display.py`.
+- ~~**Subagents**~~ — **done**: an `nanobot-subagent` crate with a `spawn`
+  tool. Background or inline, a concurrency limit, and a subagent cannot
+  spawn a subagent. Not done: the per-channel display of a running
+  subagent.
 
 ## Slash commands: 6 of 19
 

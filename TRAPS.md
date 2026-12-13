@@ -56,6 +56,25 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A subagent that can spawn a subagent is bounded only by the provider's patience
+
+The `spawn` tool hands a task to a nested agent run. The obvious design lets
+the nested run spawn too, because it has the same tools.
+
+That is a way to spend the user's money quietly. Each level multiplies the
+provider calls, and nothing in the design says when to stop — except a depth
+limit, which is a number somebody has to guess. Upstream avoids it by
+loading the subagent's tools with a scope that excludes the spawn tool.
+
+Here the rule is enforced where the tool actually is: a task-local flag is
+set while a subagent runs, and the tool refuses. The reason is the same one
+that makes the concurrency limit exist — a model that keeps spawning is not
+misbehaving, it is doing exactly what it was told, and the bill arrives
+later.
+
+Generalisable: a tool that creates more of the thing that calls it needs a
+guard at the tool, not a convention at the call site.
+
 ### A dependency's own HTTP client is a second TLS root store
 
 rmcp — the official Rust MCP SDK — ships its own `reqwest` integration. It

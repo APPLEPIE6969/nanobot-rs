@@ -67,6 +67,45 @@ async fn a_tool_is_called_and_its_result_is_read() {
 }
 
 #[tokio::test]
+async fn only_the_enabled_tools_are_registered() {
+    // `enabledTools` is a contract: a user who lists one tool means that one.
+    let mut manager = McpManager::new();
+    let mut servers = std::collections::BTreeMap::new();
+    let mut restricted = config();
+    restricted.enabled_tools = vec!["echo".to_string()];
+    servers.insert("fake".to_string(), restricted);
+    manager.connect_all(&servers).await.expect("connected");
+
+    let tools = manager.tools().await;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name(), "mcp_fake_echo");
+}
+
+#[tokio::test]
+async fn a_tool_can_be_enabled_by_its_qualified_name() {
+    let mut manager = McpManager::new();
+    let mut servers = std::collections::BTreeMap::new();
+    let mut restricted = config();
+    restricted.enabled_tools = vec!["mcp_fake_echo".to_string()];
+    servers.insert("fake".to_string(), restricted);
+    manager.connect_all(&servers).await.expect("connected");
+
+    assert_eq!(manager.tools().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_tool_that_is_not_enabled_is_not_registered() {
+    let mut manager = McpManager::new();
+    let mut servers = std::collections::BTreeMap::new();
+    let mut restricted = config();
+    restricted.enabled_tools = vec!["something_else".to_string()];
+    servers.insert("fake".to_string(), restricted);
+    manager.connect_all(&servers).await.expect("connected");
+
+    assert!(manager.tools().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_server_that_cannot_be_started_is_skipped_not_fatal() {
     // One broken server must not stop the agent from running: Python
     // hard-fails here, and we deliberately do not.
