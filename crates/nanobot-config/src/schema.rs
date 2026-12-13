@@ -930,6 +930,31 @@ impl Default for HeartbeatConfig {
     }
 }
 
+/// Windows service registration settings.
+///
+/// Only the name lives in the config. The account, autostart flag and nssm
+/// location describe the *machine*, not the installation, and a config file
+/// copied to another machine would carry the wrong settings with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceConfig {
+    /// Service name as registered with the Windows service control manager.
+    #[serde(default = "default_service_name", alias = "name")]
+    pub name: String,
+}
+
+fn default_service_name() -> String {
+    "nanobot".to_string()
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self {
+            name: default_service_name(),
+        }
+    }
+}
+
 /// The `gateway` config section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -991,6 +1016,9 @@ pub struct Config {
     /// Gateway and health endpoint.
     #[serde(default)]
     pub gateway: GatewayConfig,
+    /// Windows service registration.
+    #[serde(default)]
+    pub service: ServiceConfig,
     /// Tool behaviour and MCP servers.
     #[serde(default)]
     pub tools: ToolsConfig,

@@ -41,11 +41,32 @@ types, `nullable`, and `minItems`/`maxItems`, so `Tool` and the schema validatio
 here are ported from nanobot's `tools/base.py` instead. Both of those points were
 checked against open-vibe's source when this notice was written.
 
-**No file in this repository is a copy of an open-vibe file.** An earlier version
-of this notice asserted a file-by-file derivation map naming crates that do not
-exist here (`nanobot-channel-telegram`, `nanobot-gateway`, and a vendored
+**No file in this repository is a verbatim copy of an open-vibe file.** An earlier
+version of this notice asserted a file-by-file derivation map naming crates that do
+not exist here (`nanobot-channel-telegram`, `nanobot-gateway`, and a vendored
 `lark-websocket-protobuf` patch). None of those paths are in this tree, and
 publishing the map would have been a false statement about provenance.
+
+### Derived work: the Windows service wrapper
+
+One file here **was** written by reading open-vibe's
+`src/service/windows.rs` and re-implementing it:
+
+- `crates/nanobot-cli/src/service/windows.rs`
+
+It drives the same NSSM command lines (`nssm install`, `nssm set`, `nssm start`,
+`nssm stop`, `nssm remove`) with the same NSSM parameters (`Application`,
+`AppParameters`, `AppDirectory`, `AppStdout`, `AppStderr`, `AppRotateFiles`,
+`AppRotateOnline`, `AppExit`, `ObjectName`, `Start`), because those *are* the
+contract with NSSM and the service control manager. The structure, the error
+hints, and the "marked for deletion" handling follow the reference.
+
+It is not a copy: the command-line construction was split into pure functions
+that are unit-tested, the elevation check uses the high-integrity SID rather
+than `net session`, the CLI surface is clap rather than open-vibe's, and the
+config and workspace paths are baked into the service arguments as absolute
+paths — a decision the reference does not make, and one that matters (see
+`TRAPS.md`).
 
 For the record, and without making anything of it: comparing every non-trivial,
 non-comment line of this repository's Rust sources against open-vibe's, the

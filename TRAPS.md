@@ -89,6 +89,29 @@ must not become a silent whole-file replacement.
 
 ## Config
 
+### Saving the config to remember one field drops every credential
+
+`Config`'s serializer is *safe*, not faithful: `api.api_key` is
+`skip_serializing`, and `ProvidersConfig` has a hand-written `Serialize` that
+redacts provider secrets on the way out. Both exist so a config dump cannot
+leak a key.
+
+That makes `save_to_path` destructive for anything that round-trips the parsed
+config. The service name was to be remembered in `service.name`, and the
+obvious implementation — load the config, set the field, save it — would have
+written back a config with **every API key removed**. The user would have seen
+their bot stop working with an authentication error, hours later, with nothing
+in the log to connect it to installing a service.
+
+The fix is to edit the file's *raw JSON* instead: read it as a `Value`, set one
+field, write it back. The credentials are still there because they were never
+serialised.
+
+Generalisable: a redacting serializer makes the parsed form lossy. Anything
+that writes the config back has to ask what a full round-trip loses, and the
+answer is not "nothing". A test that writes a config with a key in it, calls
+the write path, and reads the key back is the only thing that catches this.
+
 ### An empty `workspace` resolves against the process CWD
 
 `expand_tilde("")` yields an empty path, so every tool path became
@@ -119,6 +142,90 @@ The delta after it is the unprocessed part and must survive.
 ---
 
 ## Process
+
+### A service runs under a different account, so `~` means something else
+
+The service was installed with `--config ~/.nanobot/config.json` and a
+workspace of `~/.nanobot/workspace`, because that is what the config says.
+
+A Windows service does not run as the person who installed it. It runs as
+LocalSystem by default, whose home directory is
+`C:\Windows\System32\config\systemprofile`. So `~` resolved to a different
+place entirely, the service found no config, and the gateway came up with
+defaults — no provider, no Telegram token — and exited or sat silent.
+
+Nothing in the error said "wrong account". The path was valid; it was just not
+*this* user's path.
+
+The fix is to resolve both paths at install time, when the installer's
+environment is the one that matters, and bake the absolute results into the
+service's arguments. The service then behaves identically whichever account it
+ends up running as.
+
+Generalisable: a long-lived process started by a supervisor inherits a
+different environment than the one that configured it — a different home, a
+different working directory, and a different set of environment variables.
+Anything resolved from the environment has to be resolved *before* the handoff.
+
+### `net session` is a bad test for Administrator rights
+
+The reference implementation asks whether `net session` succeeds. That command
+needs the Server service to be running. On a workstation where it is stopped,
+it fails for an administrator too — so the check says "not elevated" to
+someone who is, and the message tells them to open an elevated terminal. They
+are already in one. It is a wrong answer that leads nowhere.
+
+The check now looks for the high-integrity SID (`S-1-16-12288`) in
+`whoami /groups`. The SID is language-independent, which matters because the
+label printed next to it is translated, and it does not depend on any other
+service being up.
+
+Generalisable: an elevation check should test the thing it claims to test.
+"Am I elevated?" and "is the Server service running?" are different questions
+that happen to share a command.
+
+### `rustup` can leave a toolchain that lists its components but has no binaries
+
+The stable toolchain stopped working: `cargo --version` reported that
+`cargo.exe` "is not applicable to this toolchain", and the toolchain's `bin`
+directory contained only `rustfmt.exe` and `cargo-fmt.exe`. `rustup component
+list --installed` still listed `cargo`, `rustc`, `clippy` and `rust-std` as
+installed, because rustup was reading its own manifest rather than the disk.
+
+The toolchain had to be uninstalled and reinstalled. Nothing in the project
+was wrong; the environment was.
+
+Two things worth keeping from it:
+
+- `rustup component list` is not evidence that a component works. Run the
+  binary.
+- The project's `rust-toolchain.toml` said `channel = "stable"`, so the next
+  build would have picked up whatever stable was at the time. It is now pinned
+  to `1.98.1`, with the reason in the file. Reproducibility is worth a comment
+  explaining why the pin exists, because the obvious reaction to "pinned to an
+  old compiler" is to unpick it.
+
+### `stable` moved to a compiler that crashes on serde_json's build script
+
+rustc 1.100.1 hits an internal compiler error — `no import_res entry for
+import` — while compiling `serde_json`'s build script. The code is fine; the
+compiler is not.
+
+The rule in this repository is that a claim is only made after the command has
+been run. A toolchain that cannot build the workspace means nothing can be
+verified, so the toolchain had to be pinned rather than the work abandoned.
+
+### Running the full workspace clippy in parallel can exhaust the commit charge
+
+`cargo clippy --workspace --all-targets` on a 16 GB machine with a 5 GB
+pagefile died with `STATUS_STACK_BUFFER_OVERRUN` and
+`Insufficient quota to complete the requested service. (os error 1453)`.
+Each rustc process reserves commit charge up front, and `--all-targets` over
+seven crates is a lot of them at once.
+
+`-j 2` fixes it. The error is worth recognising because it reads like a
+compiler bug — a stack buffer overrun in `clippy-driver` — and the obvious
+response is to blame the toolchain.
 
 ### Temp directories must be unique per test
 

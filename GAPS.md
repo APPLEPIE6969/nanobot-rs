@@ -74,9 +74,9 @@ weixin, wecom, whatsapp, websocket (14 files).
 Feishu and websocket are the two largest. The channel reference is
 `open-vibe/nanobot-rs`, which already has 9 working implementations.
 
-## CLI: 4 of ~15
+## CLI: 5 of ~15
 
-Implemented: `agent`, `gateway`, `serve`, `status`.
+Implemented: `agent`, `gateway`, `serve`, `service`, `status`.
 
 Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
 `provider` (OAuth), `remote`, `onboard` (1,768 lines upstream — wizard,
@@ -98,7 +98,13 @@ restore-workspace`.
 - **Skills and templates** — entirely absent.
 - **Cron and triggers** — 2,056 lines combined.
 - ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, and `session_id` isolation. Not done: base64 and multipart uploads, and the `/v1/responses` surface.
-- **Windows service wrapper (NSSM)** — planned for Phase E, not started.
+- ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
+  remove | start | stop | restart | status`. The NSSM invocation follows
+  open-vibe's, which is credited in `NOTICE.md`. The config and workspace are
+  baked into the service's arguments as absolute paths, because a service runs
+  under a different account and `~` would resolve elsewhere. Not verified
+  against a live service registration: the machine this was built on refuses
+  the UAC prompt, so the elevated path is exercised by unit tests only.
 - **Audio transcription** — 263 lines.
 - **Subagents** — `spawn.py`, `subagent_channel_display.py`.
 

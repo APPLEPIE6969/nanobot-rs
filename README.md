@@ -120,6 +120,23 @@ the server refuses to start without one, because an unauthenticated API is an
 open relay to a paid model. `session_id` isolates conversations, and `/health`
 needs no credential so a load balancer can use it.
 
+### As a Windows service
+
+```powershell
+nanobot service install     # run from an Administrator terminal
+nanobot service start
+nanobot service status
+```
+
+The gateway then starts at boot and restarts itself if it dies. The service
+name is remembered in `service.name`, so `nanobot service start` addresses the
+same service without a flag. `remove`, `stop` and `restart` are there too.
+
+NSSM does the wrapping and is installed through `winget` if it is missing. The
+config and workspace paths are baked into the service as absolute paths, because
+a service runs under a different account from the person who installed it — and
+`~` would resolve to that account's home directory instead of yours.
+
 ---
 
 ## Using it
@@ -167,6 +184,9 @@ addresses all of them, not five replies.
 - **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, with adjacent-call
   batching and schema validation matching upstream's `cast_params`.
 - **Memory** — session transcripts, and compaction into checkpoints.
+- **Windows service** — `nanobot service install` registers the gateway with the
+  service control manager through NSSM, so it starts at boot and restarts itself
+  when it dies.
 
 ## What does not
 

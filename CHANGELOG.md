@@ -16,6 +16,52 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Run the gateway as a Windows service
+
+`nanobot service install` registers the gateway with the service control
+manager through NSSM, so it starts at boot, restarts when it dies, and does not
+need a terminal window. `install`, `remove`, `start`, `stop`, `restart` and
+`status` are all there; the name is remembered in `service.name` so the next
+command addresses the same service without the flag.
+
+The NSSM invocation follows open-vibe's, which is credited in `NOTICE.md`. The
+command lines are the contract with NSSM and are the same; the surrounding code
+is not. The construction of each command line was split into pure functions
+that are unit-tested, so the exact `nssm set ...` calls are checked without
+needing Administrator rights.
+
+**The service's arguments carry absolute paths, and that is the load-bearing
+decision.** A service runs under a different account from the person who
+installed it — LocalSystem's home directory is
+`C:\Windows\System32\config\systemprofile` — so `~/.nanobot/config.json`
+resolves to a config that is not there. The config and workspace are resolved
+at install time, when the installer's environment is the one that matters, and
+baked into the service's arguments as absolute paths.
+
+**Remembering the service name does not go through the config writer.** The
+config's serializer redacts on purpose: `api.api_key` is `skip_serializing`
+and the provider map drops its secrets. Saving the parsed config to store one
+field would have written back a config with every credential removed. The
+name is written by editing the file's raw JSON instead, and a test reads a
+credential back out afterwards to prove it survived.
+
+**The elevation check reads the high-integrity SID**, not `net session`.
+`net session` needs the Server service running and fails for an administrator
+on a machine where it is stopped — a wrong answer that tells someone to open
+an elevated terminal they are already in.
+
+The password for `--use-current-user` comes from `NANOBOT_SERVICE_PASSWORD` by
+default. NSSM takes it as a command-line argument, so a `--password` flag puts
+it where every other process on the machine can read it; the flag still works
+and says so.
+
+The toolchain is now pinned to `1.98.1` rather than `stable`. `stable` moved
+to 1.100.1, which hits an internal compiler error building serde_json's build
+script. Nothing in this code was wrong, but a compiler that cannot build the
+workspace means nothing can be verified.
+
+fmt, clippy -D warnings, build clean; 862 tests pass.
+
 ## 12-10-2026 - Fix the three failures CI found, and update six vulnerable dependencies
 
 The first CI run failed, which is what it is for. Three separate problems, and

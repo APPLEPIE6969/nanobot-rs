@@ -12,6 +12,8 @@
 mod agent;
 mod gateway_cmd;
 mod serve_cmd;
+mod service;
+mod service_cmd;
 mod status;
 
 use std::path::PathBuf;
@@ -67,6 +69,15 @@ enum Command {
 
     /// Serve an OpenAI-compatible API. Headless: needs no TTY.
     Serve,
+
+    /// Manage the Windows service registration. Windows only.
+    Service {
+        #[command(subcommand)]
+        command: service_cmd::ServiceCommand,
+
+        #[command(flatten)]
+        args: service_cmd::ServiceArgs,
+    },
 }
 
 fn main() -> std::process::ExitCode {
@@ -181,6 +192,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Status => cmd_status(&cli),
         Command::Gateway => gateway_cmd::run(&cli).await,
         Command::Serve => serve_cmd::run(&cli).await,
+        Command::Service { command, args } => {
+            service_cmd::run(cli.config.as_deref(), &args, &command)
+        }
         Command::Agent { message, buffered } => {
             cmd_agent(cli.config.as_deref(), &cli.workspace, message, buffered).await
         }

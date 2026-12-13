@@ -1,4 +1,14 @@
 [toolchain]
-channel = "stable"
+# Pinned rather than "stable".
+#
+# "stable" moved to 1.100.1 and hit an internal compiler error while building
+# serde_json's build script (`no import_res entry for import`). The error is in
+# the compiler, not in this code, but a build that cannot run is a build that
+# cannot be verified -- and the whole point of this repository's rules is that
+# a claim is only made after the command has been run.
+#
+# Pinning also makes the toolchain reproducible: a contributor and CI get the
+# same compiler, and the MSRV job below still checks 1.85 separately.
+channel = "1.98.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

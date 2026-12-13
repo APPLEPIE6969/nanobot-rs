@@ -151,6 +151,7 @@ fn known_root_keys() -> &'static [&'static str] {
         "providers",
         "api",
         "gateway",
+        "service",
         "tools",
         "modelPresets",
         "model_presets",
@@ -324,6 +325,86 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<(), ConfigError> {
     })
 }
 
+/// Writes `service.name` into the config file, leaving every other byte alone.
+///
+/// # Why not [`save_to_path`]
+///
+/// A full round-trip through [`Config`]'s serializer *drops every credential*:
+/// `api.api_key` is `skip_serializing`, and `ProvidersConfig` has a hand-written
+/// `Serialize` that redacts provider secrets on the way out. Saving the config
+/// to remember a service name would therefore log the user out of their
+/// provider — a silent, destructive side effect of an unrelated command.
+///
+/// So this edits the raw JSON instead: read the file as a `Value`, set one
+/// field, write it back. The file is written to a sibling temp path and renamed
+/// into place, so a crash mid-write cannot truncate the existing config.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Parse`] when the file is not valid JSON, and
+/// [`ConfigError::Write`] when it cannot be written.
+pub fn set_service_name(path: &Path, name: &str) -> Result<(), ConfigError> {
+    let mut root = match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|err| ConfigError::Parse {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            })?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::Value::Object(serde_json::Map::new())
+        }
+        Err(err) => {
+            return Err(ConfigError::Write {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            });
+        }
+    };
+
+    let Some(object) = root.as_object_mut() else {
+        return Err(ConfigError::Parse {
+            path: path.display().to_string(),
+            message: "the config file is not a JSON object".to_string(),
+        });
+    };
+    let section = object
+        .entry("service")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(section) = section.as_object_mut() else {
+        return Err(ConfigError::Parse {
+            path: path.display().to_string(),
+            message: "the 'service' section is not a JSON object".to_string(),
+        });
+    };
+    section.insert(
+        "name".to_string(),
+        serde_json::Value::String(name.to_string()),
+    );
+
+    let mut text = serde_json::to_string_pretty(&root).map_err(|err| ConfigError::Write {
+        path: path.display().to_string(),
+        message: err.to_string(),
+    })?;
+    text.push('\n');
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| ConfigError::Write {
+            path: parent.display().to_string(),
+            message: err.to_string(),
+        })?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|err| ConfigError::Write {
+        path: tmp.display().to_string(),
+        message: err.to_string(),
+    })?;
+    std::fs::rename(&tmp, path).map_err(|err| ConfigError::Write {
+        path: path.display().to_string(),
+        message: err.to_string(),
+    })
+}
+
 /// Re-export so callers can build a [`Paths`] from a config without importing
 /// this module directly.
 pub fn paths_from(config: &Config, config_path: Option<&Path>) -> Paths {
@@ -347,6 +428,82 @@ mod tests {
             p.ends_with(Path::new(".nanobot").join("config.json")),
             "got {}",
             p.display()
+        );
+    }
+
+    #[test]
+    fn setting_the_service_name_keeps_every_credential() {
+        // The reason this edit is surgical rather than a config round-trip:
+        // `api.api_key` is `skip_serializing` and the provider map redacts
+        // secrets on the way out, so saving the parsed config to remember a
+        // service name would log the user out of their provider.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{
+              "api": { "apiKey": "sk-not-real", "host": "127.0.0.1" },
+              "providers": { "nvidia": { "apiKey": "sk-also-not-real" } },
+              "agents": { "defaults": { "model": "nvidia/some-model" } }
+            }"#,
+        )
+        .expect("write");
+
+        set_service_name(&path, "nanobot-gateway").expect("set");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(raw["service"]["name"], json!("nanobot-gateway"));
+        assert_eq!(raw["api"]["apiKey"], json!("sk-not-real"));
+        assert_eq!(
+            raw["providers"]["nvidia"]["apiKey"],
+            json!("sk-also-not-real")
+        );
+        assert_eq!(
+            raw["agents"]["defaults"]["model"],
+            json!("nvidia/some-model")
+        );
+    }
+
+    #[test]
+    fn setting_the_service_name_creates_the_section_when_it_is_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"agents":{}}"#).expect("write");
+
+        set_service_name(&path, "svc").expect("set");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(raw["service"]["name"], json!("svc"));
+        assert_eq!(raw["agents"], json!({}));
+    }
+
+    #[test]
+    fn setting_the_service_name_on_a_missing_file_writes_a_minimal_config() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("nested").join("config.json");
+
+        set_service_name(&path, "svc").expect("set");
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(raw["service"]["name"], json!("svc"));
+    }
+
+    #[test]
+    fn a_config_that_is_not_json_is_reported_rather_than_overwritten() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "this is not json").expect("write");
+
+        let error = set_service_name(&path, "svc").unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
+        // The original file is still there: a failed edit must not leave the
+        // user with no config at all.
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "this is not json"
         );
     }
 

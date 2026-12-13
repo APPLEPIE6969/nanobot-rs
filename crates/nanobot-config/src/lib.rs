@@ -29,7 +29,7 @@ pub use schema::{
     AgentDefaults, AgentsConfig, ApiConfig, BedrockProviderConfig, ChannelsConfig, Config,
     DreamConfig, FallbackCandidate, GatewayConfig, HeartbeatConfig, InlineFallbackConfig,
     McpServerConfig, ModelPresetConfig, ProviderConfig, ProvidersConfig, ResolvedProvider,
-    ToolsConfig, TranscriptionConfig,
+    ServiceConfig, ToolsConfig, TranscriptionConfig,
 };
 
 /// Resolved filesystem locations for one running instance.

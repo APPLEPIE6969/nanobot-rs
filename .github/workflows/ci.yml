@@ -24,6 +24,13 @@ env:
   RUSTFLAGS: -D warnings
   CARGO_INCREMENTAL: 0
 
+# The toolchain comes from rust-toolchain.toml rather than being written here.
+#
+# Two reasons. The obvious one is that the file already pins a version, and a
+# second copy in this workflow is a second thing to forget to update. The real
+# one is that "stable" is not a plan: it moved to a compiler that crashes
+# building serde_json's build script, and a CI run that cannot compile the
+# workspace tells you nothing about the workspace.
 jobs:
   # The local ladder, run exactly as CLAUDE.md defines it.
   lint:
@@ -31,8 +38,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the pinned toolchain
+        id: pin
+        run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.pin.outputs.channel }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
@@ -62,7 +73,12 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the pinned toolchain
+        id: pin
+        run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.pin.outputs.channel }}
       - uses: Swatinem/rust-cache@v2
 
       - name: cargo test
@@ -81,8 +97,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the pinned toolchain
+        id: pin
+        run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.pin.outputs.channel }}
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
 
@@ -135,7 +155,12 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the pinned toolchain
+        id: pin
+        run: echo "channel=$(grep -m1 '^channel' rust-toolchain.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.pin.outputs.channel }}
       - uses: Swatinem/rust-cache@v2
       - uses: rustsec/audit-check@v2
         with:
