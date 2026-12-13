@@ -109,6 +109,11 @@ pub struct AgentLoop {
     /// Named in the system prompt. A file the model cannot name is a file it
     /// cannot read, and it concludes the upload failed.
     extra_read_roots: Vec<std::path::PathBuf>,
+    /// The pairing store, when the deployment uses one.
+    ///
+    /// `None` means pairing is not available: `/pairing` says so, and the
+    /// Telegram channel drops an unapproved sender rather than answering one.
+    pairing: Option<Arc<nanobot_pairing::PairingStore>>,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -147,9 +152,19 @@ impl AgentLoop {
             tools,
             workspace,
             extra_read_roots,
+            pairing: None,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
+    }
+
+    /// Builds a loop that can answer the `/pairing` command.
+    ///
+    /// The store is shared with the channel that generates the codes, so a code
+    /// a sender was given is the code `/pairing approve` can act on.
+    pub fn with_pairing(mut self, store: Arc<nanobot_pairing::PairingStore>) -> Self {
+        self.pairing = Some(store);
+        self
     }
 
     /// The model this loop talks to.
@@ -445,6 +460,20 @@ impl AgentLoop {
                 // to cancel.
                 "Nothing to stop — no turn is running.".to_string()
             }
+            crate::commands::Command::Pairing => match self.pairing.as_ref() {
+                Some(store) => {
+                    // The subcommand is the rest of the line: `/pairing approve
+                    // ABCD-EFGH`.
+                    let rest = inbound
+                        .content
+                        .strip_prefix('/')
+                        .and_then(|line| line.split_once(char::is_whitespace))
+                        .map(|(_, args)| args.trim())
+                        .unwrap_or("");
+                    store.handle_command(&inbound.channel, rest)
+                }
+                None => "Pairing is not available here.".to_string(),
+            },
             other => {
                 crate::commands::run(other, &self.store, key, &self.config.model, &self.workspace)
                     .unwrap_or_else(|| "That command is not available here.".to_string())
@@ -992,6 +1021,79 @@ mod tests {
         let tools = shared_tools(policy);
         assert!(tools.get("web_fetch").is_none());
         assert!(tools.get("web_search").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_pairing_command_approves_a_code() {
+        // The command half of the pairing flow: the sender was given a code,
+        // and an approved chat acts on it.
+        let tmp = temp();
+        let store = Arc::new(nanobot_pairing::PairingStore::new(
+            tmp.0.join("pairing.json"),
+        ));
+        let code = store
+            .generate_code("telegram", "9999", nanobot_pairing::DEFAULT_TTL)
+            .expect("code");
+        let (agent, _seen) = loop_for(&tmp.0, scripted(vec![text("ok")]));
+        let agent = agent.with_pairing(store.clone());
+
+        let mut sink = nanobot_provider::NullSink;
+        let outcome = agent
+            .handle(
+                &inbound("telegram", "4242", &format!("/pairing approve {code}")),
+                &mut sink,
+                false,
+            )
+            .await
+            .expect("a reply");
+
+        assert!(outcome.result.content.contains("Approved"), "{outcome:?}");
+        assert!(store.is_approved("telegram", "9999"));
+    }
+
+    #[tokio::test]
+    async fn the_pairing_command_lists_the_pending_requests() {
+        let tmp = temp();
+        let store = Arc::new(nanobot_pairing::PairingStore::new(
+            tmp.0.join("pairing.json"),
+        ));
+        let code = store
+            .generate_code("telegram", "9999", nanobot_pairing::DEFAULT_TTL)
+            .expect("code");
+        let (agent, _seen) = loop_for(&tmp.0, scripted(vec![text("ok")]));
+        let agent = agent.with_pairing(store);
+
+        let mut sink = nanobot_provider::NullSink;
+        let outcome = agent
+            .handle(
+                &inbound("telegram", "4242", "/pairing list"),
+                &mut sink,
+                false,
+            )
+            .await
+            .expect("a reply");
+
+        assert!(outcome.result.content.contains(&code), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn the_pairing_command_says_so_when_pairing_is_not_available() {
+        let tmp = temp();
+        let (agent, _seen) = loop_for(&tmp.0, scripted(vec![text("ok")]));
+        let mut sink = nanobot_provider::NullSink;
+        let outcome = agent
+            .handle(
+                &inbound("telegram", "4242", "/pairing list"),
+                &mut sink,
+                false,
+            )
+            .await
+            .expect("a reply");
+
+        assert!(
+            outcome.result.content.contains("not available"),
+            "{outcome:?}"
+        );
     }
 
     /// A provider that answers a summarisation request with a fixed summary and

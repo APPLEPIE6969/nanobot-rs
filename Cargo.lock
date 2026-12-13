@@ -1068,6 +1068,7 @@ dependencies = [
  "nanobot-api",
  "nanobot-bus",
  "nanobot-config",
+ "nanobot-pairing",
  "nanobot-provider",
  "nanobot-tools",
  "nanobot-types",
@@ -1090,6 +1091,18 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "nanobot-pairing"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1134,6 +1147,7 @@ dependencies = [
  "futures",
  "nanobot-bus",
  "nanobot-config",
+ "nanobot-pairing",
  "nanobot-provider",
  "nanobot-security",
  "nanobot-types",

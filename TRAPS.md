@@ -214,6 +214,26 @@ must not become a silent whole-file replacement.
 
 ## Config
 
+### An empty allow-list meant "everyone" because pairing did not exist
+
+The Telegram channel's allow-list was empty by default, and an empty list meant
+*anyone* could talk to the bot. The code said so: "Empty means anyone, which is
+only safe because pairing is not implemented yet."
+
+That was a real exposure, held in place by a missing feature. A bot with no
+allow-list answered whoever found it — on a public bot token, which anybody
+can look up.
+
+With pairing implemented, the empty list means *nobody by itself*, and a
+sender who has been paired is allowed. That is upstream's rule and it is the
+one the key implies: an allow-list that does not allow anybody is an
+allow-list.
+
+The change is worth flagging because it turns a permissive default into a
+restrictive one. A user who upgrades and has no allow-list and no paired
+senders finds a bot that answers nobody. The log says so explicitly, and the
+pairing code is the way out.
+
 ### Saving the config to remember one field drops every credential
 
 `Config`'s serializer is *safe*, not faithful: `api.api_key` is

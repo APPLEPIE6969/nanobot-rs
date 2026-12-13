@@ -33,6 +33,11 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // The media directory is readable by the file tools: a Telegram download
     // that no tool can open is a download the agent cannot answer about.
     let media_root = paths::media_dir(&config_path);
+    // One pairing store, shared by the channel that issues the codes and the
+    // loop that approves them.
+    let pairing = Arc::new(nanobot_pairing::PairingStore::new(
+        paths::runtime_data_dir(&config_path).join("pairing.json"),
+    ));
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
@@ -51,7 +56,8 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         },
         workspace_root(&config),
         vec![media_root.clone()],
-    );
+    )
+    .with_pairing(pairing.clone());
 
     let bus = MessageBus::new();
     let (sink, inbound) = bus.clone().into_parts();
@@ -78,26 +84,32 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // no token must fail loudly rather than open a connection that never
     // delivers.
     if nanobot_tools::telegram_channel::should_start(&config) {
-        match nanobot_tools::TelegramConfig::from_config(&config)
-            .and_then(|cfg| nanobot_tools::TelegramChannel::new(cfg, gateway.sink()))
-        {
-            Ok(channel) => {
-                let bus = gateway.outbound();
-                let stop = shutdown_tx.clone();
-                let name = "telegram".to_string();
-                tokio::spawn(async move {
-                    // Verify before polling. A bad token otherwise shows up as a
-                    // channel that quietly never receives anything.
-                    match channel.verify().await {
-                        Ok(username) => eprintln!("  {name}: connected as @{username}"),
-                        Err(err) => {
-                            eprintln!("  {name}: not started ({err})");
-                            return;
-                        }
+        match nanobot_tools::TelegramConfig::from_config(&config) {
+            Ok(mut cfg) => {
+                // The channel and the loop share one pairing store, so a code
+                // the sender was given is the code `/pairing approve` acts on.
+                cfg.pairing = Some(pairing.clone());
+                match nanobot_tools::TelegramChannel::new(cfg, gateway.sink()) {
+                    Ok(channel) => {
+                        let bus = gateway.outbound();
+                        let stop = shutdown_tx.clone();
+                        let name = "telegram".to_string();
+                        tokio::spawn(async move {
+                            // Verify before polling. A bad token otherwise shows up as a
+                            // channel that quietly never receives anything.
+                            match channel.verify().await {
+                                Ok(username) => eprintln!("  {name}: connected as @{username}"),
+                                Err(err) => {
+                                    eprintln!("  {name}: not started ({err})");
+                                    return;
+                                }
+                            }
+                            channel.run(bus, stop).await;
+                        });
+                        eprintln!("  telegram: enabled");
                     }
-                    channel.run(bus, stop).await;
-                });
-                eprintln!("  telegram: enabled");
+                    Err(err) => eprintln!("  telegram: enabled but {err}"),
+                }
             }
             Err(err) => eprintln!("  telegram: enabled but {err}"),
         }

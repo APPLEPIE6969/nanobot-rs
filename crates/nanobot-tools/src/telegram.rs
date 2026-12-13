@@ -40,6 +40,12 @@ pub struct Update {
     /// Telegram's forum topic id, when the chat is a forum.
     pub thread_id: Option<i64>,
     pub sender_id: i64,
+    /// Whether this is a direct message.
+    ///
+    /// A direct message from an unknown sender gets a pairing code; a group
+    /// message from one does not, because replying there would announce the
+    /// bot to everyone in the room.
+    pub is_dm: bool,
 }
 
 impl Update {
@@ -66,6 +72,12 @@ impl Update {
                 .and_then(|f| f.get("id"))
                 .and_then(Value::as_i64)
                 .unwrap_or(0),
+            is_dm: message
+                .get("chat")
+                .and_then(|chat| chat.get("type"))
+                .and_then(Value::as_str)
+                .map(|kind| kind == "private")
+                .unwrap_or(false),
         })
     }
 

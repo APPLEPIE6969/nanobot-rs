@@ -183,6 +183,7 @@ Commands:
 /new        discard this session and start over
 /history    recent turns in this session
 /compact    fold this session into a summary
+/pairing    list, approve, deny or revoke a pairing code
 /stop       cancel the turn in progress
 ```
 
@@ -210,7 +211,8 @@ addresses all of them, not five replies.
   hand-rolled SigV4 signer. Request bodies are checked for parity against captures
   from the Python implementation.
 - **Telegram** — long polling, streaming partials, HTML markdown with native tables,
-  forum topics, and an account allow-list.
+  forum topics, and pairing: an unknown sender gets a code, and an approved chat
+  approves it with `/pairing approve <code>`.
 - **An OpenAI-compatible API** — `POST /v1/chat/completions` (streaming and not),
   `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and
   uploads as base64 `data:` URLs or `multipart/form-data`.

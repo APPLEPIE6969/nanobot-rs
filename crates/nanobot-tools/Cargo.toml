@@ -13,6 +13,7 @@ nanobot-config.workspace = true
 nanobot-provider.workspace = true
 nanobot-bus.workspace = true
 nanobot-security.workspace = true
+nanobot-pairing.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

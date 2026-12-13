@@ -16,6 +16,39 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Pairing: add a chat without editing the config
+
+A new `nanobot-pairing` crate holds the store. An unknown sender who messages
+the bot in a direct message is answered with a short code; an already-approved
+chat approves it with `/pairing approve <code>`, and the sender is added to
+the approved list. The store is a small JSON file in the instance's data
+directory.
+
+Two rules shape it:
+
+- **Fail closed on read.** A store that cannot be read approves nobody. One
+  that failed open would let anyone in.
+- **Fail loudly on write.** A mutation that failed silently would leave the
+  user believing a code was approved when it was not.
+
+The Telegram channel and the agent loop share one store, so a code the sender
+was given is the code `/pairing approve` acts on. A group message from an
+unknown sender is dropped rather than answered — a pairing code in a group
+would announce the bot to the room.
+
+**An empty allow-list now means nobody, not everyone.** It used to mean
+everyone, and the code said why: "Empty means anyone, which is only safe
+because pairing is not implemented yet." That was a real exposure held in place
+by a missing feature. An explicit `*` still allows everyone, an exact entry
+allows that sender, and a paired sender is allowed.
+
+This closes the Phase D gate: pairing works end to end.
+
+Verified live: the gateway starts with the pairing store in place, and
+`/pairing approve` acts on a code through the agent loop.
+
+fmt, clippy -D warnings, build clean; 981 tests pass.
+
 ## 13-12-2026 - Fix what CI found: four advisories and a broken step on Windows
 
 CI caught four things, three of them real.

@@ -6,6 +6,7 @@
 
 use crate::telegram::{self, TelegramError, Update};
 use nanobot_bus::{InboundSink, MessageBus};
+use nanobot_pairing::{DEFAULT_TTL, PairingStore, format_pairing_reply};
 use nanobot_types::OutboundMessage;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -28,9 +29,14 @@ const MESSAGE_LIMIT: usize = 4096;
 pub struct TelegramConfig {
     pub token: String,
     pub base_url: String,
-    /// Sender id allowed to talk to the bot. Empty means anyone, which is only
-    /// safe because pairing is not implemented yet.
+    /// Sender ids allowed to talk to the bot.
+    ///
+    /// Empty means *nobody* is allowed by the list. A sender who has been
+    /// paired is allowed too, which is how a new chat is added without
+    /// editing this list.
     pub allowed_users: Vec<String>,
+    /// The pairing store, when the channel uses one.
+    pub pairing: Option<Arc<PairingStore>>,
 }
 
 impl TelegramConfig {
@@ -108,7 +114,7 @@ impl TelegramConfig {
         }
         if allowed_users.is_empty() {
             tracing::warn!(
-                "telegram has no allowed-user list; the bot will answer anyone who finds it"
+                "telegram has no allowed-user list; only a paired sender will be answered"
             );
         } else {
             tracing::info!(
@@ -120,6 +126,7 @@ impl TelegramConfig {
             token,
             base_url: base_url.trim_end_matches('/').to_string(),
             allowed_users,
+            pairing: None,
         })
     }
 
@@ -130,11 +137,23 @@ impl TelegramConfig {
 
     /// Whether this sender may talk to the bot.
     ///
-    /// An empty allow-list means everyone. That is only safe while pairing is
-    /// unimplemented, so `from_config` warns about it rather than leaving the
-    /// exposure implicit.
+    /// The order is upstream's: an explicit `*` allows everyone, an exact
+    /// entry in the list allows that sender, and a paired sender is allowed.
+    ///
+    /// An **empty** list allows nobody by itself. The old behaviour — empty
+    /// means everyone — was only safe because pairing did not exist, and it
+    /// meant a bot with no allow-list answered whoever found it.
     pub fn permits(&self, sender_id: &str) -> bool {
-        self.allowed_users.is_empty() || self.allowed_users.iter().any(|u| u == sender_id)
+        if self.allowed_users.iter().any(|user| user == "*") {
+            return true;
+        }
+        if self.allowed_users.iter().any(|user| user == sender_id) {
+            return true;
+        }
+        self.pairing
+            .as_ref()
+            .map(|store| store.is_approved("telegram", sender_id))
+            .unwrap_or(false)
     }
 }
 
@@ -257,21 +276,62 @@ impl TelegramChannel {
         update: Update,
         last_seen: &mut std::collections::HashMap<String, i64>,
     ) {
-        if !self.config.permits(&update.sender_id.to_string()) {
-            // `warn`, not `info`. At the default log level an info line is
-            // invisible, which makes a dropped message indistinguishable from a
-            // bot that never received one -- exactly the failure this branch
-            // exists to diagnose.
-            tracing::warn!(
-                sender = update.sender_id,
-                "telegram sender is not in the allow-list; message dropped"
-            );
+        let sender = update.sender_id.to_string();
+        if !self.config.permits(&sender) {
+            // A direct message from an unknown sender gets a pairing code; the
+            // owner approves it from a chat that is already paired. A group
+            // message from an unknown sender is dropped: replying there would
+            // announce the bot to the whole group.
+            if update.is_dm {
+                self.send_pairing_code(&update).await;
+            } else {
+                tracing::warn!(
+                    sender = update.sender_id,
+                    "telegram sender is not approved; message dropped"
+                );
+            }
             return;
         }
         let inbound = update.to_inbound();
         last_seen.insert(inbound.chat_id.clone(), update.message_id);
         if let Err(err) = self.sink.enqueue(inbound).await {
             tracing::warn!(error = %err, "could not queue a telegram message");
+        }
+    }
+
+    /// Sends a pairing code to an unknown sender.
+    ///
+    /// The reply is sent directly rather than through the bus: the agent
+    /// loop must not see a message from a sender it is not allowed to answer.
+    async fn send_pairing_code(&self, update: &Update) {
+        let Some(store) = self.config.pairing.as_ref() else {
+            // No store: the message is dropped and the reason is logged. The
+            // old behaviour — answer anyone — was only safe while pairing did
+            // not exist.
+            tracing::warn!(
+                sender = update.sender_id,
+                "telegram sender is not approved and pairing is unavailable; message dropped"
+            );
+            return;
+        };
+        let code = match store.generate_code("telegram", &update.sender_id.to_string(), DEFAULT_TTL)
+        {
+            Ok(code) => code,
+            Err(err) => {
+                // A store that cannot be written drops the message. The
+                // alternative is to answer with a code that will never be
+                // valid.
+                tracing::warn!(error = %err, "the pairing store is unavailable; message dropped");
+                return;
+            }
+        };
+        let body = json!({
+            "chat_id": update.chat_id,
+            "text": format_pairing_reply(&code),
+            "disable_notification": true,
+        });
+        if let Err(err) = self.call("sendMessage", body).await {
+            tracing::warn!(error = %err, "could not send the pairing code");
         }
     }
 
@@ -773,6 +833,7 @@ mod tests {
                 token: "test-token".into(),
                 base_url: self.base_url.clone(),
                 allowed_users: vec!["4242".into()],
+                pairing: None,
             }
         }
 
@@ -1036,6 +1097,7 @@ mod tests {
                 // Port 1 is reserved and never listening.
                 base_url: "http://127.0.0.1:1".into(),
                 allowed_users: vec![],
+                pairing: None,
             },
             inbound_sink(),
         )
@@ -1100,6 +1162,136 @@ mod tests {
             last_seen.is_empty(),
             "a dropped message was recorded as seen"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_sender_gets_a_pairing_code_and_the_message_is_not_queued() {
+        // The pairing flow, end to end: an unknown sender's direct message is
+        // answered with a code, and the message itself never reaches the bus.
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":13,"message":{"message_id":4,"from":{"id":9999},"chat":{"id":9999,"type":"private"},"text":"let me in"}}]}"#,
+        )]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut rx) = bus.into_parts();
+        let mut config = fake.config();
+        config.allowed_users = vec![];
+        config.pairing = Some(Arc::new(nanobot_pairing::PairingStore::new(
+            std::env::temp_dir().join(format!("nb-pair-telegram-{}", std::process::id())),
+        )));
+        let channel = TelegramChannel::new(config, sink).expect("channel");
+        let mut last_seen = std::collections::HashMap::new();
+
+        let (updates, _offset) = channel.poll(None).await.expect("poll");
+        for update in updates {
+            channel.dispatch(update, &mut last_seen).await;
+        }
+
+        // The message did not reach the agent.
+        let leaked = tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await;
+        assert!(leaked.is_err(), "an unpaired sender reached the bus");
+
+        // But the sender was told how to pair.
+        let sent = fake
+            .body_for("sendMessage")
+            .expect("a pairing code should have been sent");
+        let text = sent["text"].as_str().unwrap_or_default().to_string();
+        assert!(text.contains("pairing code"), "{text}");
+        assert!(!text.contains("let me in"), "{text}");
+        assert_eq!(sent["chat_id"], 9999);
+    }
+
+    #[tokio::test]
+    async fn a_paired_sender_is_answered_normally() {
+        // The point of the whole flow: once the code is approved, the sender's
+        // messages reach the agent like any other.
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":14,"message":{"message_id":5,"from":{"id":7777},"chat":{"id":7777,"type":"private"},"text":"hello"}}]}"#,
+        )]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut rx) = bus.into_parts();
+        let store = Arc::new(nanobot_pairing::PairingStore::new(
+            std::env::temp_dir().join(format!("nb-pair-approved-{}", std::process::id())),
+        ));
+        let code = store
+            .generate_code("telegram", "7777", nanobot_pairing::DEFAULT_TTL)
+            .expect("code");
+        store.approve_code(&code).expect("approve");
+
+        let mut config = fake.config();
+        config.allowed_users = vec![];
+        config.pairing = Some(store);
+        let channel = TelegramChannel::new(config, sink).expect("channel");
+        let mut last_seen = std::collections::HashMap::new();
+
+        let (updates, _offset) = channel.poll(None).await.expect("poll");
+        for update in updates {
+            channel.dispatch(update, &mut last_seen).await;
+        }
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("an update should have been published")
+            .expect("bus still open");
+        assert_eq!(received.content, "hello");
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_sender_in_a_group_is_dropped_without_a_code() {
+        // A pairing code in a group would announce the bot to the room.
+        let fake = FakeTelegram::start(vec![(
+            "getUpdates",
+            "200",
+            r#"{"ok":true,"result":[{"update_id":15,"message":{"message_id":6,"from":{"id":9999},"chat":{"id":-100,"type":"supergroup"},"text":"let me in"}}]}"#,
+        )]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut rx) = bus.into_parts();
+        let mut config = fake.config();
+        config.allowed_users = vec![];
+        config.pairing = Some(Arc::new(nanobot_pairing::PairingStore::new(
+            std::env::temp_dir().join(format!("nb-pair-group-{}", std::process::id())),
+        )));
+        let channel = TelegramChannel::new(config, sink).expect("channel");
+        let mut last_seen = std::collections::HashMap::new();
+
+        let (updates, _offset) = channel.poll(None).await.expect("poll");
+        for update in updates {
+            channel.dispatch(update, &mut last_seen).await;
+        }
+
+        let leaked = tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await;
+        assert!(leaked.is_err(), "an unpaired sender reached the bus");
+        assert!(
+            fake.body_for("sendMessage").is_none(),
+            "a pairing code was posted to a group"
+        );
+    }
+
+    #[test]
+    fn an_empty_allow_list_permits_nobody() {
+        // The old behaviour -- empty means everyone -- was only safe while
+        // pairing did not exist.
+        let config = TelegramConfig {
+            token: "t".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            allowed_users: vec![],
+            pairing: None,
+        };
+        assert!(!config.permits("4242"));
+    }
+
+    #[test]
+    fn a_star_in_the_allow_list_permits_everyone() {
+        let config = TelegramConfig {
+            token: "t".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            allowed_users: vec!["*".into()],
+            pairing: None,
+        };
+        assert!(config.permits("4242"));
     }
 
     #[tokio::test]
@@ -1192,6 +1384,7 @@ mod tests {
                 token: "t".into(),
                 base_url: "http://127.0.0.1:1".into(),
                 allowed_users: vec![],
+                pairing: None,
             },
             bus.sink(),
         )

@@ -101,9 +101,11 @@ restore-workspace`.
 - ~~**Compaction**~~ — **done**, both halves. The checkpoint is a sidecar rather
   than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 - ~~**Message coalescing**~~ — **done**. A burst yields one reply.
-- **Pairing** — `pairing/store.py` plus per-channel pairing flows. The allow-list
-  in the Telegram channel covers the single-user case; pairing is the flow for
-  adding someone without editing config.
+- ~~**Pairing**~~ — **done**: a `nanobot-pairing` crate holds the store, the
+  Telegram channel issues a code to an unknown sender's direct message, and
+  `/pairing approve <code>` adds them. An empty allow-list now means nobody
+  rather than everyone, which is upstream's rule and closes a real exposure.
+  Not done: the WebUI pairing screen (there is no WebUI yet).
 - ~~**Security policy**~~ — **mostly done**, in a new `nanobot-security` crate:
   the SSRF guard (`network.py`) and the workspace-boundary policy
   (`workspace_policy.py`) are ported, with upstream's error strings. What is

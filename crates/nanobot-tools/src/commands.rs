@@ -26,6 +26,8 @@ pub enum Command {
     History,
     /// Fold the session into a summary.
     Compact,
+    /// Manage the pairing codes: `list`, `approve`, `deny`, `revoke`.
+    Pairing,
 }
 
 /// Parses a leading slash command.
@@ -36,6 +38,9 @@ pub enum Command {
 ///
 /// The name is matched case-insensitively and may carry trailing arguments,
 /// which are ignored -- `/new please` resets the session just as `/new` does.
+///
+/// The one exception is `/pairing`, whose arguments are the command: the
+/// pairing handler needs the code that follows it.
 pub fn parse(content: &str) -> Option<Command> {
     let rest = content.strip_prefix('/')?;
     // A bare `/` is not a command.
@@ -47,6 +52,7 @@ pub fn parse(content: &str) -> Option<Command> {
         "stop" | "cancel" => Some(Command::Stop),
         "history" => Some(Command::History),
         "compact" => Some(Command::Compact),
+        "pairing" => Some(Command::Pairing),
         _ => None,
     }
 }
@@ -65,6 +71,7 @@ pub fn help_text() -> String {
         "/new — discard this session and start over",
         "/history — recent turns in this session",
         "/compact — fold this session into a summary",
+        "/pairing — list, approve, deny or revoke a pairing code",
         "/stop — cancel the turn in progress",
         "",
         "Anything else goes to the agent.",
@@ -149,7 +156,7 @@ pub fn run(
             Some(history_text(&entries))
         }
         // Handled elsewhere, or not here.
-        Command::Compact | Command::Stop => None,
+        Command::Compact | Command::Stop | Command::Pairing => None,
     }
 }
 
