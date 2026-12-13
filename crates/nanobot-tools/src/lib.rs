@@ -21,6 +21,7 @@ pub mod streaming;
 pub mod telegram;
 pub mod telegram_channel;
 pub mod tool;
+pub mod triggers;
 pub mod web;
 pub mod write;
 
@@ -40,6 +41,7 @@ pub use skills::SkillTool;
 pub use streaming::{STREAM_INTERVAL, StreamPublisher};
 pub use telegram_channel::{TelegramChannel, TelegramConfig};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};
+pub use triggers::{Trigger, TriggerStore};
 pub use web::{WebFetch, WebSearch};
 pub use write::write_tools;
 

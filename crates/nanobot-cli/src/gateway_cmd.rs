@@ -114,6 +114,13 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     };
     let agent = agent.with_skills(skills.clone());
     let agent = agent.with_memory(memory.clone());
+    // The local triggers: named prompts bound to a chat. The store reads the
+    // file on every access, so a trigger added from the CLI is available here
+    // without a restart.
+    let triggers = Arc::new(nanobot_tools::TriggerStore::new(
+        paths::runtime_data_dir(&config_path).join("triggers.json"),
+    ));
+    let agent = agent.with_triggers(triggers);
 
     let bus = MessageBus::new();
     let (sink, inbound) = bus.clone().into_parts();

@@ -184,6 +184,38 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - Local triggers, and the commands that look at the instance
+
+**Local triggers.** A trigger is a named prompt bound to a chat. Where a cron
+job runs on a *schedule*, a trigger runs when somebody asks for it, by name,
+from any chat — and it says the same thing every time. That is the answer to
+"I keep typing the same thing": the prompt is stored once, so it cannot drift
+between chats or be mistyped.
+
+`nanobot trigger add <name> <prompt>` stores one, `list` shows them, `remove`
+deletes one. The store is a JSON file beside the config, so a second instance
+pointed at a different config gets its own triggers. The gateway and the CLI
+share it, and the store reads the file on every access — a trigger added from
+the command line works in a running gateway without a restart.
+
+In a chat, `/trigger <name>` sends the stored prompt as an ordinary turn, so
+the answer comes back the same way and the transcript reads the same way. A
+trigger that does not exist is named rather than silently ignored.
+
+**Three commands that look at a running instance**, all of which read what is
+already on disk and none of which start a turn:
+
+```
+nanobot sessions   the conversations, most recent first
+nanobot channels   which channels are enabled and configured
+nanobot logs       the tail of the log files
+```
+
+`channels` lists the channels that are not implemented as well as the one that
+is, so the shape of the config is visible rather than implied.
+
+fmt, clippy -D warnings, build clean; 1153 tests pass.
+
 ## 13-12-2026 - Long-term memory: the agent remembers across sessions
 
 A new `nanobot-memory` crate holds three files, each with a job:

@@ -123,6 +123,8 @@ pub struct AgentLoop {
     /// The summary goes into the prompt; a skill a message names with
     /// `$skill-name` has its body loaded into the turn.
     skills: Option<Arc<nanobot_skills::SkillsLoader>>,
+    /// The local triggers, when the deployment has them.
+    triggers: Option<Arc<crate::triggers::TriggerStore>>,
     /// The long-term memory.
     ///
     /// `MEMORY.md` goes into the prompt, and every turn is written to the
@@ -170,6 +172,7 @@ impl AgentLoop {
             cron: None,
             skills: None,
             memory: None,
+            triggers: None,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -199,6 +202,12 @@ impl AgentLoop {
     /// Builds a loop with long-term memory.
     pub fn with_memory(mut self, store: Arc<nanobot_memory::MemoryStore>) -> Self {
         self.memory = Some(store);
+        self
+    }
+
+    /// Builds a loop that can run the local triggers.
+    pub fn with_triggers(mut self, store: Arc<crate::triggers::TriggerStore>) -> Self {
+        self.triggers = Some(store);
         self
     }
 
@@ -290,10 +299,23 @@ impl AgentLoop {
         _unified: bool,
         key: &str,
     ) -> Result<TurnOutcome, LoopError> {
+        // A trigger is a stored prompt invoked by name. It runs as an ordinary
+        // turn, with the stored prompt as the user's message — so the answer
+        // goes back the same way and the transcript reads the same way.
+        //
+        // A triggered turn skips command parsing: the stored prompt is what
+        // the user asked for, and re-parsing it could turn a prompt that
+        // happens to begin with a slash into a different command.
+        let expanded = self.expand_trigger(&inbound.content);
+        let is_trigger = expanded.is_some();
+        let content: String = expanded.unwrap_or_else(|| inbound.content.clone());
+
         // Answered before any request is built. A command handed to the model comes
         // back as prose, because the model has never heard of `/new`.
-        if let Some(command) = crate::commands::parse(&inbound.content) {
-            return self.run_command(command, key, inbound, sink).await;
+        if !is_trigger {
+            if let Some(command) = crate::commands::parse(&content) {
+                return self.run_command(command, key, inbound, sink).await;
+            }
         }
 
         // Checked before loading so a channel that requires an existing session
@@ -313,13 +335,13 @@ impl AgentLoop {
                 .iter()
                 .map(entry_to_message),
         );
-        messages.push(Message::user(&inbound.content));
+        messages.push(Message::user(&content));
 
         // A skill the message named with `$skill-name` has its instructions
         // loaded into the turn. The user asked for that skill by name, so
         // making the model go and find it would be a needless round trip.
         if let Some(loader) = &self.skills {
-            let context = loader.context_for(&inbound.content);
+            let context = loader.context_for(&content);
             if !context.is_empty() {
                 messages.push(Message::system(&context));
             }
@@ -350,7 +372,7 @@ impl AgentLoop {
                                 .iter()
                                 .map(entry_to_message),
                         );
-                        messages.push(Message::user(&inbound.content));
+                        messages.push(Message::user(&content));
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -367,7 +389,7 @@ impl AgentLoop {
         // Recorded before the run, so a turn that fails still leaves the
         // question on disk. Losing the question while keeping the answer is
         // worse than the reverse.
-        self.append(key, "user", &inbound.content, &[]);
+        self.append(key, "user", &content, &[]);
 
         let spec = AgentRunSpec {
             messages,
@@ -505,6 +527,24 @@ impl AgentLoop {
         }
     }
 
+    /// Expands a `/trigger <name>` into the stored prompt.
+    ///
+    /// Returns `None` when the message is not a trigger, or names one that
+    /// does not exist — the latter is reported by the command handler rather
+    /// than silently treated as ordinary prose.
+    fn expand_trigger(&self, content: &str) -> Option<String> {
+        let store = self.triggers.as_ref()?;
+        let rest = content.strip_prefix("/trigger")?;
+        let rest = rest.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        // The name is the first word; anything after it is ignored, because a
+        // trigger is a fixed prompt.
+        let name = rest.split_whitespace().next()?;
+        store.expand(name)
+    }
+
     /// Consolidates the history into the long-term memory.
     ///
     /// The model rewrites `MEMORY.md` from the events since the last
@@ -620,6 +660,37 @@ impl AgentLoop {
             crate::commands::Command::Dream => match self.memory.clone() {
                 Some(memory) => self.dream(&memory, sink).await,
                 None => "Long-term memory is not available here.".to_string(),
+            },
+            crate::commands::Command::Trigger => match self.triggers.as_ref() {
+                Some(store) => {
+                    // A name was given but the trigger does not exist. Saying
+                    // so is more useful than listing everything, which looks
+                    // like the command ignored what was asked.
+                    let named = inbound
+                        .content
+                        .strip_prefix("/trigger")
+                        .map(str::trim)
+                        .filter(|rest| !rest.is_empty());
+                    let missing = named.and_then(|rest| {
+                        let name = rest.split_whitespace().next().unwrap_or(rest);
+                        store.get(name).is_none().then_some(name.to_string())
+                    });
+                    if let Some(name) = missing {
+                        format!("No trigger named '{name}'.")
+                    } else {
+                        let triggers = store.list();
+                        if triggers.is_empty() {
+                            "No triggers are stored.".to_string()
+                        } else {
+                            let mut lines = vec!["Triggers:".to_string()];
+                            for trigger in triggers {
+                                lines.push(format!("- {} — {}", trigger.name, trigger.prompt));
+                            }
+                            lines.join("\n")
+                        }
+                    }
+                }
+                None => "Triggers are not available here.".to_string(),
             },
             crate::commands::Command::Cron => match self.cron.as_ref() {
                 Some(service) => {
@@ -1402,6 +1473,96 @@ mod tests {
         assert!(
             !SessionStore::new(&tmp.0).exists("telegram:c1"),
             "a command was written to the transcript"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trigger_runs_the_stored_prompt() {
+        let tmp = temp();
+        let (loop_, provider) = loop_for(&tmp.0, scripted(vec![text("the standup answer")]));
+        let store = Arc::new(crate::triggers::TriggerStore::new(
+            tmp.0.join("triggers.json"),
+        ));
+        store
+            .set("standup", "list yesterday's commits")
+            .expect("the trigger");
+        let loop_ = loop_.with_triggers(store);
+
+        let mut sink = nanobot_provider::NullSink;
+        let turn = loop_
+            .handle(
+                &inbound("cli", "c-trig", "/trigger standup"),
+                &mut sink,
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(turn.result.content, "the standup answer");
+        // The model was given the *stored* prompt, not the command.
+        let seen = provider.seen.lock().unwrap();
+        let last = seen.last().expect("the request");
+        assert!(
+            last.iter().any(|message| {
+                message.content.iter().any(|block| matches!(block,
+                    nanobot_types::ContentBlock::Text { text } if text == "list yesterday's commits"))
+            }),
+            "the stored prompt was not sent: {last:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trigger_that_does_not_exist_is_reported_not_run() {
+        let tmp = temp();
+        let (loop_, provider) = loop_for(&tmp.0, scripted(vec![]));
+        let store = Arc::new(crate::triggers::TriggerStore::new(
+            tmp.0.join("triggers.json"),
+        ));
+        let loop_ = loop_.with_triggers(store);
+
+        let mut sink = nanobot_provider::NullSink;
+        let turn = loop_
+            .handle(
+                &inbound("cli", "c-trig2", "/trigger nope"),
+                &mut sink,
+                false,
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            turn.result.content.contains("No trigger named 'nope'"),
+            "{}",
+            turn.result.content
+        );
+        assert!(
+            provider.seen.lock().unwrap().is_empty(),
+            "the model was called for a missing trigger"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_trigger_command_lists_the_stored_triggers() {
+        let tmp = temp();
+        let (loop_, _provider) = loop_for(&tmp.0, scripted(vec![]));
+        let store = Arc::new(crate::triggers::TriggerStore::new(
+            tmp.0.join("triggers.json"),
+        ));
+        store
+            .set("standup", "list yesterday's commits")
+            .expect("the trigger");
+        let loop_ = loop_.with_triggers(store);
+
+        let mut sink = nanobot_provider::NullSink;
+        let turn = loop_
+            .handle(&inbound("cli", "c-trig3", "/trigger"), &mut sink, false)
+            .await
+            .unwrap();
+
+        assert!(
+            turn.result.content.contains("standup"),
+            "{}",
+            turn.result.content
         );
     }
 

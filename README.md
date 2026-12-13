@@ -137,10 +137,27 @@ nanobot agent -m "what's in this directory?"   # one turn, prints the reply
 nanobot gateway                                # long-lived, listens on Telegram
 nanobot serve                                  # long-lived, OpenAI-compatible API
 nanobot status                                 # provider, model and channel state
+nanobot sessions                               # the conversations, most recent first
+nanobot channels                               # which channels are live
+nanobot logs                                   # the tail of the log files
 ```
 
 The gateway is headless — no TTY, safe under a service manager — and stops on
 Ctrl-C after draining in-flight turns.
+
+### Triggers
+
+A trigger is a named prompt you can run from any chat, so the thing you keep
+typing is stored once instead of retyped every time:
+
+```bash
+nanobot trigger add standup "list yesterday's commits"
+nanobot trigger list
+```
+
+In a chat, `/trigger standup` sends the stored prompt as an ordinary turn. The
+CLI and a running gateway share one store, and the store reads the file on
+every access — a trigger added from the command line works immediately.
 
 ### As an API
 
@@ -238,6 +255,7 @@ Commands:
 /pairing    list, approve, deny or revoke a pairing code
 /cron       list the scheduled jobs
 /dream      consolidate what happened into the long-term memory
+/trigger    run a stored prompt by name
 /stop       cancel the turn in progress
 ```
 
@@ -267,9 +285,10 @@ addresses all of them, not five replies.
 - **Telegram** — long polling, streaming partials, HTML markdown with native tables,
   forum topics, and pairing: an unknown sender gets a code, and an approved chat
   approves it with `/pairing approve <code>`.
-- **An OpenAI-compatible API** — `POST /v1/chat/completions` (streaming and not),
-  `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and
-  uploads as base64 `data:` URLs or `multipart/form-data`.
+- **An OpenAI-compatible API** — `POST /v1/chat/completions` and
+  `POST /v1/responses` (both streaming and not), `GET /v1/models`,
+  `GET /health`, bearer auth, `session_id` isolation, and uploads as base64
+  `data:` URLs or `multipart/form-data`.
 - **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `web_fetch`,
   `web_search`, with adjacent-call batching and schema validation matching
   upstream's `cast_params`.
@@ -283,6 +302,8 @@ addresses all of them, not five replies.
   the next session. `/dream` consolidates what happened into it.
 - **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
   in the chat that asked for it, and the reply lands back there.
+- **Local triggers** — a named prompt you can run from any chat, so the thing
+  you keep typing is stored once instead of retyped every time.
 - **A heartbeat** — periodic checks that run on their own and speak only when
   they have something worth saying. The tasks live in `HEARTBEAT.md`.
 - **Skills** — drop a `SKILL.md` into your workspace's `skills` directory and
@@ -294,8 +315,8 @@ addresses all of them, not five replies.
 ## What does not
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
-tools, all channels but Telegram, no skills, no Dream, no cron, no pairing, no web
-UI.
+of the tools, all channels but Telegram, no MCP, no subagents, no web UI, no
+audio, no plugins.
 
 ---
 

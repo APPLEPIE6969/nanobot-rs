@@ -92,6 +92,10 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     };
     let agent = agent.with_skills(skills.clone());
     let agent = agent.with_memory(memory.clone());
+    let triggers = Arc::new(nanobot_tools::TriggerStore::new(
+        paths::runtime_data_dir(&config_path).join("triggers.json"),
+    ));
+    let agent = agent.with_triggers(triggers);
 
     eprintln!("nanobot API starting (model {model})");
     eprintln!(

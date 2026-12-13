@@ -87,13 +87,13 @@ weixin, wecom, whatsapp, websocket (14 files).
 Feishu and websocket are the two largest. The channel reference is
 `open-vibe/nanobot-rs`, which already has 9 working implementations.
 
-## CLI: 6 of ~15
+## CLI: 10 of ~15
 
-Implemented: `agent`, `gateway`, `serve`, `service`, `onboard`, `status`.
+Implemented: `agent`, `gateway`, `serve`, `service`, `onboard`, `status`,
+`sessions`, `channels`, `logs`, `trigger`.
 
-Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
-`provider` (OAuth), `remote`, `logs`, `restart`, `stop`, `--background`,
-`sessions restore-workspace`.
+Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
+`remote`, `restart`, `stop`, `--background`.
 
 ## Not started at all
 
@@ -112,13 +112,14 @@ Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
   the project directory or the access mode mid-session, and there is no system
   sandbox (bwrap, seatbelt) under the application-level guards. `nanobot-security`'s
   `WorkspaceScope` is the shape for it and the resolver is not written.
-- ~~**Cron and triggers**~~ — **mostly done**: a `nanobot-cron` crate holds the
+- ~~**Cron and triggers**~~ — **done**: a `nanobot-cron` crate holds the
   store, the schedules (`at`, `every`, `cron` with a timezone) and the runner,
   in upstream's `jobs.json` format. The agent schedules jobs through the
   `cron` tool, and `/cron` lists them. The **heartbeat** is done too: the tasks
   live in `HEARTBEAT.md`, and a notification gate decides whether the result
-  is worth delivering. Not done: upstream's local *triggers*, which are
-  prompts bound to a chat rather than schedules.
+  is worth delivering. The **local triggers** are done: a named prompt bound to
+  a chat, stored beside the config, invoked with `/trigger <name>` or from the
+  `nanobot trigger` command.
 - ~~**Skills and templates**~~ — **mostly done**: a `nanobot-skills` crate
   discovers `SKILL.md` files from the workspace's `skills` directory, parses
   the frontmatter, and makes them available through the prompt's summary and a

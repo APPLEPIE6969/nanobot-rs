@@ -11,11 +11,13 @@
 
 mod agent;
 mod gateway_cmd;
+mod info_cmd;
 mod onboard_cmd;
 mod serve_cmd;
 mod service;
 mod service_cmd;
 mod status;
+mod trigger_cmd;
 
 use std::path::PathBuf;
 
@@ -88,6 +90,25 @@ enum Command {
 
         #[command(flatten)]
         args: service_cmd::ServiceArgs,
+    },
+
+    /// List the conversations, most recent first.
+    Sessions,
+
+    /// Show which channels are enabled and configured.
+    Channels,
+
+    /// Print the tail of the log files.
+    Logs {
+        /// How many lines to show per file.
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+    },
+
+    /// Manage the local triggers: named prompts bound to a chat.
+    Trigger {
+        #[command(subcommand)]
+        command: trigger_cmd::TriggerCommand,
     },
 }
 
@@ -214,6 +235,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Agent { message, buffered } => {
             cmd_agent(cli.config.as_deref(), &cli.workspace, message, buffered).await
         }
+        Command::Sessions => info_cmd::sessions(&cli),
+        Command::Channels => info_cmd::channels(&cli),
+        Command::Logs { lines } => info_cmd::logs(&cli, lines),
+        Command::Trigger { ref command } => trigger_cmd::run(&cli, command),
     }
 }
 
