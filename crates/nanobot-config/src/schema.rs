@@ -537,10 +537,70 @@ pub struct ToolsConfig {
     /// Web search and fetch settings.
     #[serde(default)]
     pub web: WebToolsConfig,
-    /// Unmodelled keys, preserved verbatim. Includes `exec`, `file`,
-    /// `cliApps`, `my`, and `imageGeneration`.
+    /// The shell tool's settings.
+    #[serde(default)]
+    pub exec: ExecConfig,
+    /// Unmodelled keys, preserved verbatim. Includes `file`, `cliApps`, `my`,
+    /// and `imageGeneration`.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// The shell tool's settings.
+///
+/// The defaults are deliberately cautious: the tool runs with a *minimal*
+/// environment, so the provider's credentials are not in it. A shell that can
+/// read `NVIDIA_API_KEY` is a shell that can spend the user's money.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecConfig {
+    /// Whether the shell tool is available at all.
+    #[serde(default = "yes")]
+    pub enable: bool,
+    /// The hard timeout in seconds. `0` means no limit.
+    #[serde(default = "default_exec_timeout")]
+    pub timeout: u64,
+    /// Extra directories prepended to `PATH`.
+    #[serde(default)]
+    pub path_prepend: String,
+    /// Extra directories appended to `PATH`.
+    #[serde(default)]
+    pub path_append: String,
+    /// The sandbox to use. Empty means none.
+    #[serde(default)]
+    pub sandbox: String,
+    /// Environment variable names the command may see.
+    ///
+    /// Empty means *only* the few the shell itself needs (`PATH`, the home
+    /// directory, the temporary directory). A credential is not passed
+    /// through unless it is named here.
+    #[serde(default)]
+    pub allowed_env_keys: Vec<String>,
+    /// Patterns that allow a command the deny list would otherwise refuse.
+    #[serde(default)]
+    pub allow_patterns: Vec<String>,
+    /// Extra patterns the command must not match.
+    #[serde(default)]
+    pub deny_patterns: Vec<String>,
+}
+
+fn default_exec_timeout() -> u64 {
+    60
+}
+
+impl Default for ExecConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            timeout: default_exec_timeout(),
+            path_prepend: String::new(),
+            path_append: String::new(),
+            sandbox: String::new(),
+            allowed_env_keys: Vec::new(),
+            allow_patterns: Vec::new(),
+            deny_patterns: Vec::new(),
+        }
+    }
 }
 
 fn default_messages_per_minute() -> u32 {
@@ -557,6 +617,7 @@ impl Default for ToolsConfig {
             mcp_servers: ConfigMap::new(),
             ssrf_whitelist: Vec::new(),
             web: WebToolsConfig::default(),
+            exec: ExecConfig::default(),
             extra: Map::new(),
         }
     }
@@ -1820,14 +1881,40 @@ mod tests {
         let cfg = config_from(json!({
             "tools": {
                 "maxSessionMessagesPerMinute": 9,
-                "exec": {"timeout": 30}
+                "my": {"something": 1}
             }
         }));
         assert_eq!(cfg.tools.max_session_messages_per_minute, 9);
-        assert_eq!(cfg.tools.extra["exec"]["timeout"], 30);
+        assert_eq!(cfg.tools.extra["my"]["something"], 1);
 
         let back: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
-        assert_eq!(back.tools.extra["exec"]["timeout"], 30);
+        assert_eq!(back.tools.extra["my"]["something"], 1);
+    }
+
+    #[test]
+    fn the_exec_section_is_modelled_rather_than_preserved_verbatim() {
+        let cfg = config_from(json!({
+            "tools": {
+                "exec": {
+                    "enable": false,
+                    "timeout": 30,
+                    "allowedEnvKeys": ["MY_TOKEN"]
+                }
+            }
+        }));
+        assert!(!cfg.tools.exec.enable);
+        assert_eq!(cfg.tools.exec.timeout, 30);
+        assert_eq!(
+            cfg.tools.exec.allowed_env_keys,
+            vec!["MY_TOKEN".to_string()]
+        );
+
+        let back: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+        assert_eq!(back.tools.exec.timeout, 30);
+        assert_eq!(
+            back.tools.exec.allowed_env_keys,
+            vec!["MY_TOKEN".to_string()]
+        );
     }
 
     #[test]

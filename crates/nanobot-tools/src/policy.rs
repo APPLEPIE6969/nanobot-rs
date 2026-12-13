@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use nanobot_config::{Config, WebToolsConfig};
+use nanobot_config::{Config, ExecConfig, WebToolsConfig};
 use nanobot_security::NetworkPolicy;
 
 /// What the tools are allowed to do.
@@ -32,6 +32,8 @@ pub struct ToolPolicy {
     pub network: NetworkPolicy,
     /// Web tool settings.
     pub web: WebToolsConfig,
+    /// The shell tool's settings.
+    pub exec: ExecConfig,
 }
 
 impl ToolPolicy {
@@ -47,6 +49,7 @@ impl ToolPolicy {
             extra_read_roots: Vec::new(),
             network,
             web: config.tools.web.clone(),
+            exec: config.tools.exec.clone(),
         }
     }
 
@@ -58,6 +61,7 @@ impl ToolPolicy {
             extra_read_roots: Vec::new(),
             network: NetworkPolicy::new(),
             web: WebToolsConfig::default(),
+            exec: ExecConfig::default(),
         }
     }
 

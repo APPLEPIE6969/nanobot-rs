@@ -916,6 +916,14 @@ pub fn shared_tools_with_cron_and(
     for tool in crate::write_tools(&policy.workspace, policy.restrict_to_workspace) {
         registry.register(tool);
     }
+    if policy.exec.enable {
+        registry.register(std::sync::Arc::new(crate::exec::ExecTool::new(
+            policy.workspace.clone(),
+            policy.exec.clone(),
+            policy.extra_read_roots.clone(),
+            policy.restrict_to_workspace,
+        )));
+    }
     if let Some(loader) = &skills {
         registry.register(std::sync::Arc::new(crate::skills::SkillTool::new(
             loader.clone(),

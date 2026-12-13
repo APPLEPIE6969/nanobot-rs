@@ -98,6 +98,9 @@ chrono-tz = "0.10"
 # IDs
 uuid = { version = "1.11", features = ["v4", "serde"] }
 
+# Patterns, for the shell tool's deny list.
+regex = "1"
+
 # Testing
 tempfile = "3"
 # Runtime OS detection for the system prompt. Rust's stdlib has no

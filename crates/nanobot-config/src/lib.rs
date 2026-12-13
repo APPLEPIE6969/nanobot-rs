@@ -27,10 +27,10 @@ pub use paths::{
 pub use registry::{PROVIDERS, ProviderSpec, find_by_model, find_by_name, is_loopback_host};
 pub use schema::{
     AgentDefaults, AgentsConfig, ApiConfig, BedrockProviderConfig, ChannelsConfig, Config,
-    DreamConfig, FallbackCandidate, GatewayConfig, HeartbeatConfig, InlineFallbackConfig,
-    McpServerConfig, ModelPresetConfig, ProviderConfig, ProvidersConfig, ResolvedProvider,
-    ServiceConfig, ToolsConfig, TranscriptionConfig, WebFetchConfig, WebSearchConfig,
-    WebToolsConfig,
+    DreamConfig, ExecConfig, FallbackCandidate, GatewayConfig, HeartbeatConfig,
+    InlineFallbackConfig, McpServerConfig, ModelPresetConfig, ProviderConfig, ProvidersConfig,
+    ResolvedProvider, ServiceConfig, ToolsConfig, TranscriptionConfig, WebFetchConfig,
+    WebSearchConfig, WebToolsConfig,
 };
 
 /// Resolved filesystem locations for one running instance.

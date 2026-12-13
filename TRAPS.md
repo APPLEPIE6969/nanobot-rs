@@ -56,6 +56,54 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A deny pattern that does not compile is a command that runs
+
+The shell tool's deny list is a set of regular expressions. The Rust `regex`
+crate has **no lookaround** — no `(?=…)`, no `(?!…)`.
+
+The upstream pattern for a disk format was `format(?!=)\b`, written to avoid
+catching `format=` (an environment assignment). Ported straight across, it
+does not compile.
+
+And here is the part that matters: the first implementation read
+
+```rust
+if let Ok(re) = regex::Regex::new(pattern) {
+    if re.is_match(command) { return false; }
+}
+```
+
+A pattern that fails to compile is skipped, silently. The deny list still
+looked right in the source, the tool still worked, and the one pattern that
+did not compile was the one that was not enforced. The test caught it — but
+only because the test asserted a command was *refused*, which is the one
+assertion a silently-skipped pattern cannot satisfy.
+
+The fix is two things: the pattern is rewritten without a lookahead, and an
+invalid pattern is now *reported* and ignored rather than ignored quietly.
+
+Generalisable: a check that can fail to compile is a check that can be
+absent. Report the failure. A deny list that silently drops a rule is worse
+than no deny list, because the user believes it is there.
+
+### A shell that inherits the environment inherits the credentials
+
+The provider's credentials are in this process's environment: `NVIDIA_API_KEY`,
+`OPENROUTER_API_KEY`, `TELEGRAM_BOT_TOKEN`. A shell tool that passes the
+environment through gives the model — and anything the model runs, and
+anything that gets into the model's context — the keys.
+
+The fix is to *replace* the environment rather than extend it: the child gets
+`PATH`, the home directory, the temporary directory, and whatever
+`tools.exec.allowedEnvKeys` names. Nothing else.
+
+The consequence is that a command which needs a credential has to be told
+which one it may see, which is the right shape: the user says which secret
+the command needs, rather than the tool deciding.
+
+Generalisable: an agent's subprocess is part of the agent's authority. What
+the subprocess can read is what the agent can read.
+
 ### A subagent that can spawn a subagent is bounded only by the provider's patience
 
 The `spawn` tool hands a task to a nested agent run. The obvious design lets

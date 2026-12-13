@@ -6,6 +6,7 @@ pub mod commands;
 pub mod compaction;
 pub mod context;
 pub mod cron_runner;
+pub mod exec;
 pub mod filesystem;
 pub mod gateway;
 pub mod heartbeat;

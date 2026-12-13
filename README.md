@@ -141,6 +141,12 @@ Windows), or from `-c <path>`.
   every provider, so a compatible gateway or a proxy works too.
 - **`service.name`** — the Windows service name, remembered so
   `nanobot service start` addresses the same service without a flag.
+- **`tools.exec`** — the shell tool's settings. The command runs in the
+  workspace, with a hard timeout and a bounded output, and it gets a
+  *minimal* environment: `PATH`, the home directory, the temporary directory,
+  and whatever `allowedEnvKeys` names. Your provider's key is not in it unless
+  you say so. `denyPatterns` adds to the built-in deny list; `allowPatterns`
+  wins over it.
 - **`tools.mcpServers`** — MCP servers the agent may use. A `command` means
   stdio, a `url` means streamable HTTP:
 
@@ -322,9 +328,9 @@ addresses all of them, not five replies.
   `POST /v1/responses` (both streaming and not), `GET /v1/models`,
   `GET /health`, bearer auth, `session_id` isolation, and uploads as base64
   `data:` URLs or `multipart/form-data`.
-- **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `web_fetch`,
-  `web_search`, with adjacent-call batching and schema validation matching
-  upstream's `cast_params`.
+- **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `exec`,
+  `web_fetch`, `web_search`, with adjacent-call batching and schema
+  validation matching upstream's `cast_params`.
 - **MCP** — the agent can drive other people's tools. Point it at an MCP
   server over stdio or HTTP and the server's tools become tools the model may
   call. A server that is down is skipped, not fatal.
@@ -355,7 +361,6 @@ addresses all of them, not five replies.
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
 of the tools, all channels but Telegram, Discord and Slack, no web UI, no
 audio, no plugins.
-
 ---
 
 ## Licence and acknowledgements

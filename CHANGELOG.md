@@ -184,6 +184,40 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - The shell tool, and the environment it does not get
+
+A new `exec` tool: the agent can run a shell command. Three decisions shape it.
+
+**The command's environment is minimal.** The provider's credentials are in
+this process's environment, and a shell that can read `NVIDIA_API_KEY` is a
+shell that can spend the user's money. The child gets `PATH`, the home
+directory, the temporary directory, and whatever `tools.exec.allowedEnvKeys`
+names — and nothing else.
+
+**The working directory is the workspace.** A command that runs in an
+arbitrary directory is a command that can touch anything. An explicit working
+directory is accepted only inside the workspace (or an allowed root) when
+`tools.restrictToWorkspace` is on.
+
+**The output is bounded and the timeout is hard.** A command that prints
+forever, or never exits, must not hold the turn. The process is killed on
+timeout, and the output cap is applied to what the model sees.
+
+The deny list is upstream's, plus the rules that protect this port's own state
+files: a command that writes to `history.jsonl` or `.dream_cursor` corrupts
+the consolidation cursor, and the symptom is a memory that silently stops
+updating.
+
+Verified live, through the API:
+
+```
+exec: echo HELLO-FROM-SHELL            -> "HELLO-FROM-SHELL"
+exec: read $NVIDIA_API_KEY             -> "NO-KEY-VISIBLE"
+exec: rm -rf ./nothing                -> "that command is on the deny list and was not run"
+```
+
+fmt, clippy -D warnings, build clean; 1197 tests pass.
+
 ## 13-12-2026 - Slack: Socket Mode, and the envelope that must be answered
 
 A new `nanobot-channel-slack` crate. Slack's Socket Mode is a WebSocket that

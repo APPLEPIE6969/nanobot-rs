@@ -17,6 +17,7 @@ nanobot-pairing.workspace = true
 nanobot-cron.workspace = true
 nanobot-skills.workspace = true
 nanobot-memory.workspace = true
+regex.workspace = true
 chrono-tz.workspace = true
 reqwest.workspace = true
 serde.workspace = true
