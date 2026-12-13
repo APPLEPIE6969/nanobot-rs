@@ -80,6 +80,9 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         None,
         config.agents.defaults.disabled_skills.clone(),
     ));
+    // The long-term memory: MEMORY.md goes into the prompt, and every turn is
+    // written to the history log for a later consolidation.
+    let memory = Arc::new(nanobot_memory::MemoryStore::new(workspace_root(&config)));
 
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
@@ -110,6 +113,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => agent,
     };
     let agent = agent.with_skills(skills.clone());
+    let agent = agent.with_memory(memory.clone());
 
     let bus = MessageBus::new();
     let (sink, inbound) = bus.clone().into_parts();

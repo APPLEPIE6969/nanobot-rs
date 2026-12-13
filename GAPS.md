@@ -125,7 +125,12 @@ Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
   `skill` tool. A message can name a skill with `$skill-name`. Seven built-in
   skills ship with the binary. Not done: the skills marketplace, and
   plugin-provided skills.
-- **Dream and memory** — not started.
+- ~~**Dream and memory**~~ — **mostly done**: a `nanobot-memory` crate holds
+  `MEMORY.md`, the append-only `history.jsonl`, and the consolidation cursor.
+  `/dream` rewrites the memory from the events since the last consolidation,
+  and snapshots the old one first so a bad rewrite can be undone. Not done:
+  the git-backed version history upstream has (the snapshots are files here),
+  and the scheduled dream job.
 - ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `POST /v1/responses` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`).
 - ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
   remove | start | stop | restart | status`. The NSSM invocation follows

@@ -184,6 +184,36 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - Long-term memory: the agent remembers across sessions
+
+A new `nanobot-memory` crate holds three files, each with a job:
+
+- `memory/MEMORY.md` — what the agent has learned that stays true.
+- `memory/history.jsonl` — an append-only log of everything, with a cursor.
+- `memory/.dream_cursor` — how far the last consolidation got.
+
+**The consolidation is a rewrite, not an append.** A memory that only grows is a
+transcript with a different filename: within a few runs it is mostly stale, and
+the agent spends its context reading things that stopped being true. The model
+rewrites the memory from the events since the last consolidation.
+
+**Every consolidation snapshots the old memory first.** A consolidation is a
+model call, and a model call can be wrong; without a snapshot, "the agent
+forgot what I told it" is not a bug you can fix.
+
+`/dream` runs one. The cursor advances only when the new memory is written, so
+a failed run is retried rather than skipped.
+
+Verified live:
+
+```
+the agent learns a fact        -> the history log records both sides of the turn
+/dream                          -> MEMORY.md: "Name: Steve; works in Amsterdam"
+a new session asks             -> "Steve works in Amsterdam"
+```
+
+fmt, clippy -D warnings, build clean; 1139 tests pass.
+
 ## 13-12-2026 - The heartbeat, built-in skills, and the Responses API
 
 Three pieces that finish Phase H's automation, Phase G's skills, and the

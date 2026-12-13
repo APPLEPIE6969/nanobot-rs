@@ -237,6 +237,7 @@ Commands:
 /compact    fold this session into a summary
 /pairing    list, approve, deny or revoke a pairing code
 /cron       list the scheduled jobs
+/dream      consolidate what happened into the long-term memory
 /stop       cancel the turn in progress
 ```
 
@@ -278,6 +279,8 @@ addresses all of them, not five replies.
   tools to the workspace; leave it off and they are not confined, which is
   upstream's behaviour and what the key says.
 - **Memory** — session transcripts, and compaction into checkpoints.
+- **Long-term memory** — the agent learns what stays true and carries it into
+  the next session. `/dream` consolidates what happened into it.
 - **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
   in the chat that asked for it, and the reply lands back there.
 - **A heartbeat** — periodic checks that run on their own and speak only when

@@ -10,6 +10,7 @@ members = [
     "crates/nanobot-pairing",
     "crates/nanobot-cron",
     "crates/nanobot-skills",
+    "crates/nanobot-memory",
     "crates/nanobot-api",
     "crates/nanobot-cli",
 ]
@@ -33,6 +34,7 @@ nanobot-security = { path = "crates/nanobot-security" }
 nanobot-pairing = { path = "crates/nanobot-pairing" }
 nanobot-cron = { path = "crates/nanobot-cron" }
 nanobot-skills = { path = "crates/nanobot-skills" }
+nanobot-memory = { path = "crates/nanobot-memory" }
 nanobot-api = { path = "crates/nanobot-api" }
 
 # Async

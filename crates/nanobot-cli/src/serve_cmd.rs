@@ -61,6 +61,8 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         None,
         config.agents.defaults.disabled_skills.clone(),
     ));
+    // The long-term memory.
+    let memory = Arc::new(nanobot_memory::MemoryStore::new(workspace_root(&config)));
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
@@ -89,6 +91,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         None => agent,
     };
     let agent = agent.with_skills(skills.clone());
+    let agent = agent.with_memory(memory.clone());
 
     eprintln!("nanobot API starting (model {model})");
     eprintln!(

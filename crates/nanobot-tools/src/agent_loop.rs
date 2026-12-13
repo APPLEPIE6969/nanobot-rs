@@ -123,6 +123,11 @@ pub struct AgentLoop {
     /// The summary goes into the prompt; a skill a message names with
     /// `$skill-name` has its body loaded into the turn.
     skills: Option<Arc<nanobot_skills::SkillsLoader>>,
+    /// The long-term memory.
+    ///
+    /// `MEMORY.md` goes into the prompt, and every turn is written to the
+    /// history log for a later consolidation.
+    memory: Option<Arc<nanobot_memory::MemoryStore>>,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -164,6 +169,7 @@ impl AgentLoop {
             pairing: None,
             cron: None,
             skills: None,
+            memory: None,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -187,6 +193,12 @@ impl AgentLoop {
     /// Builds a loop that knows about skills.
     pub fn with_skills(mut self, loader: Arc<nanobot_skills::SkillsLoader>) -> Self {
         self.skills = Some(loader);
+        self
+    }
+
+    /// Builds a loop with long-term memory.
+    pub fn with_memory(mut self, store: Arc<nanobot_memory::MemoryStore>) -> Self {
+        self.memory = Some(store);
         self
     }
 
@@ -236,7 +248,16 @@ impl AgentLoop {
             ctx = ctx.with_extra_root(root.clone());
         }
         if let Some(loader) = &self.skills {
-            ctx = ctx.with_skills(loader.summary());
+            let summary = loader.summary();
+            if !summary.is_empty() {
+                ctx = ctx.with_skills(summary);
+            }
+        }
+        if let Some(memory) = &self.memory {
+            let context = memory.memory_context();
+            if !context.is_empty() {
+                ctx = ctx.with_memory(context);
+            }
         }
         build_system_prompt(&ctx)
     }
@@ -484,6 +505,63 @@ impl AgentLoop {
         }
     }
 
+    /// Consolidates the history into the long-term memory.
+    ///
+    /// The model rewrites `MEMORY.md` from the events since the last
+    /// consolidation. A rewrite, not an append: a memory that only grows is a
+    /// transcript with a different filename.
+    ///
+    /// The previous memory is snapshotted first, so a bad consolidation can be
+    /// undone — and the cursor only advances when the new memory is written,
+    /// so a failed run is retried rather than skipped.
+    pub async fn dream(
+        &self,
+        memory: &Arc<nanobot_memory::MemoryStore>,
+        sink: &mut dyn nanobot_provider::EventSink,
+    ) -> String {
+        let pending = memory.pending_history();
+        if pending.is_empty() {
+            return "Nothing to consolidate — the memory is already up to date.".to_string();
+        }
+
+        let request = nanobot_provider::CompletionRequest {
+            model: self.config.model.clone(),
+            messages: vec![
+                nanobot_types::Message::system(nanobot_memory::CONSOLIDATE_PROMPT),
+                nanobot_types::Message::user(memory.consolidate_prompt()),
+            ],
+            tools: Vec::new(),
+            settings: nanobot_provider::GenerationSettings {
+                temperature: Some(0.0),
+                max_tokens: Some(4096),
+                ..Default::default()
+            },
+        };
+        let mut quiet = nanobot_provider::NullSink;
+        let completion = match self.provider.complete(&request, &mut quiet).await {
+            Ok(completion) => completion,
+            Err(err) => return format!("The consolidation failed: {err}"),
+        };
+        let _ = sink;
+
+        let new_memory = completion.text.trim();
+        if new_memory.is_empty() {
+            return "The consolidation produced nothing; the memory was left alone.".to_string();
+        }
+        let cursor = pending
+            .last()
+            .map(|entry| entry.cursor)
+            .unwrap_or_else(|| memory.cursor());
+        match memory.commit_consolidation(new_memory, cursor) {
+            Ok(snapshot) => format!(
+                "Consolidated {} event(s) into the memory. The previous version is snapshot {}.",
+                pending.len(),
+                snapshot.id
+            ),
+            Err(err) => format!("The consolidation could not be saved: {err}"),
+        }
+    }
+
     /// Appends an entry, logging rather than failing the turn.
     ///
     /// A transcript that cannot be written is a lost turn, but failing the whole
@@ -538,6 +616,10 @@ impl AgentLoop {
                     store.handle_command(&inbound.channel, rest)
                 }
                 None => "Pairing is not available here.".to_string(),
+            },
+            crate::commands::Command::Dream => match self.memory.clone() {
+                Some(memory) => self.dream(&memory, sink).await,
+                None => "Long-term memory is not available here.".to_string(),
             },
             crate::commands::Command::Cron => match self.cron.as_ref() {
                 Some(service) => {
@@ -627,6 +709,14 @@ impl AgentLoop {
         };
         if let Err(err) = self.store.append(key, &entry) {
             eprintln!("warning: could not persist session entry: {err}");
+        }
+        // The history log is the raw material a consolidation reads. It is
+        // separate from the transcript: the transcript is per session and
+        // compacted, the log is one and append-only.
+        if let Some(memory) = &self.memory {
+            if let Err(err) = memory.append_history(&format!("{role}: {content}")) {
+                tracing::warn!(error = %err, "could not append to the history log");
+            }
         }
     }
 

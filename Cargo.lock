@@ -1075,6 +1075,7 @@ dependencies = [
  "nanobot-bus",
  "nanobot-config",
  "nanobot-cron",
+ "nanobot-memory",
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-skills",
@@ -1115,6 +1116,18 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "nanobot-memory"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -1184,6 +1197,7 @@ dependencies = [
  "nanobot-bus",
  "nanobot-config",
  "nanobot-cron",
+ "nanobot-memory",
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-security",

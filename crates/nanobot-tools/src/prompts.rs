@@ -46,6 +46,11 @@ pub struct PromptContext {
     /// with the `skill` tool when it decides a skill applies, which is what
     /// keeps the prompt small when there are many skills.
     pub skills: String,
+    /// The long-term memory.
+    ///
+    /// What the agent has learned that stays true. It is a rewrite, not a
+    /// log, so it is short enough to read every turn.
+    pub memory: String,
 }
 
 impl PromptContext {
@@ -58,6 +63,7 @@ impl PromptContext {
             os: detect_os(),
             tools,
             skills: String::new(),
+            memory: String::new(),
         }
     }
 
@@ -70,6 +76,12 @@ impl PromptContext {
     /// Adds the skills summary.
     pub fn with_skills(mut self, skills: impl Into<String>) -> Self {
         self.skills = skills.into();
+        self
+    }
+
+    /// Adds the long-term memory.
+    pub fn with_memory(mut self, memory: impl Into<String>) -> Self {
+        self.memory = memory.into();
         self
     }
 }
@@ -126,6 +138,7 @@ pub fn build_system_prompt(ctx: &PromptContext) -> String {
         identity(ctx),
         tool_contract(ctx),
         skills_section(ctx),
+        memory_section(ctx),
         format_hint(&ctx.channel),
         external_content(),
     ];
@@ -218,6 +231,18 @@ fn tool_contract(ctx: &PromptContext) -> String {
     out
 }
 
+/// The long-term memory the agent carries.
+fn memory_section(ctx: &PromptContext) -> String {
+    if ctx.memory.trim().is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}\n\n- Treat it as what is still true, not as a transcript. If the \
+         conversation contradicts it, the conversation wins; say so and move on.",
+        ctx.memory.trim()
+    )
+}
+
 /// Channel-specific formatting guidance.
 ///
 /// Mirrors upstream's `Format Hint`. Note that upstream tells the model to
@@ -269,6 +294,7 @@ mod tests {
             os: "windows".into(),
             tools: vec!["read_file".into(), "write_file".into()],
             skills: String::new(),
+            memory: String::new(),
         }
     }
 
@@ -291,6 +317,20 @@ mod tests {
     fn the_prompt_has_no_skills_section_when_there_are_no_skills() {
         let prompt = build_system_prompt(&ctx("telegram"));
         assert!(!prompt.contains("## Skills"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_carries_the_long_term_memory() {
+        let ctx = ctx("telegram").with_memory("## Long-term Memory\nThe user likes brevity.");
+        let prompt = build_system_prompt(&ctx);
+        assert!(prompt.contains("Long-term Memory"), "{prompt}");
+        assert!(prompt.contains("likes brevity"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_has_no_memory_section_when_there_is_no_memory() {
+        let prompt = build_system_prompt(&ctx("telegram"));
+        assert!(!prompt.contains("Long-term Memory"), "{prompt}");
     }
 
     #[test]

@@ -281,6 +281,20 @@ must not become a silent whole-file replacement.
 
 ## Config
 
+### A memory that only grows is a transcript with a different filename
+
+The first design for the long-term memory appended to it. It was wrong within
+two runs: the file filled with things that had stopped being true, and the
+agent — which reads the whole file on every turn — spent its context on them.
+
+The memory is a *rewrite*. The model is given the current memory and the events
+since the last consolidation, and asked to produce the memory that should
+replace it. "Keep what is still true, drop what was superseded" is an
+instruction; "append" is not.
+
+The trade is that a rewrite can lose something. The mitigation is a snapshot
+before every one, so a bad rewrite is undoable rather than permanent.
+
 ### A test that reads the environment is a test that depends on the machine
 
 The onboarding tests asserted how many steps "still to do" were left, and one

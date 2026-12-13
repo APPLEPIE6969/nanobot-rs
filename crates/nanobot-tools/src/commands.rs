@@ -30,6 +30,8 @@ pub enum Command {
     Pairing,
     /// List the scheduled jobs.
     Cron,
+    /// Consolidate the history into the long-term memory.
+    Dream,
 }
 
 /// Parses a leading slash command.
@@ -56,6 +58,7 @@ pub fn parse(content: &str) -> Option<Command> {
         "compact" => Some(Command::Compact),
         "pairing" => Some(Command::Pairing),
         "cron" | "jobs" => Some(Command::Cron),
+        "dream" => Some(Command::Dream),
         _ => None,
     }
 }
@@ -76,6 +79,7 @@ pub fn help_text() -> String {
         "/compact — fold this session into a summary",
         "/pairing — list, approve, deny or revoke a pairing code",
         "/cron — list the scheduled jobs",
+        "/dream — consolidate what happened into the long-term memory",
         "/stop — cancel the turn in progress",
         "",
         "Anything else goes to the agent.",
@@ -160,7 +164,9 @@ pub fn run(
             Some(history_text(&entries))
         }
         // Handled elsewhere, or not here.
-        Command::Compact | Command::Stop | Command::Pairing | Command::Cron => None,
+        Command::Compact | Command::Stop | Command::Pairing | Command::Cron | Command::Dream => {
+            None
+        }
     }
 }
 
