@@ -29,6 +29,12 @@ pub struct PromptContext {
     pub channel: String,
     /// The workspace the agent's tools are rooted at.
     pub workspace: std::path::PathBuf,
+    /// Other roots the read tools may reach.
+    ///
+    /// The media directory, where an uploaded file is written. The model has
+    /// to be told about it: a file it cannot name is a file it cannot read,
+    /// and it will conclude the upload failed.
+    pub extra_roots: Vec<std::path::PathBuf>,
     /// `Windows` or `Linux`, from `std::env::consts::OS`.
     pub os: String,
     /// Tool names actually registered, so the contract matches reality rather
@@ -42,9 +48,16 @@ impl PromptContext {
         Self {
             channel: channel.to_string(),
             workspace: workspace.to_path_buf(),
+            extra_roots: Vec::new(),
             os: detect_os(),
             tools,
         }
+    }
+
+    /// Adds a root the read tools may reach.
+    pub fn with_extra_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.extra_roots.push(root.into());
+        self
     }
 }
 
@@ -125,11 +138,23 @@ fn identity(ctx: &PromptContext) -> String {
     }
     out.push_str(&format!(
         "\n## Workspace\nYour workspace is: {}\n\
-         - Tool paths are relative to that directory. Absolute paths and paths\n  \
-         escaping it are refused.\n\
-         - Read before writing. Prefer a small targeted edit over rewriting a whole file.\n",
+         - A relative tool path resolves against that directory. An absolute path is \
+         accepted when it is inside an allowed root.\n",
         ctx.workspace.display(),
     ));
+    if !ctx.extra_roots.is_empty() {
+        out.push_str("- You may also read these roots:\n");
+        for root in &ctx.extra_roots {
+            out.push_str(&format!("  - {}\n", root.display()));
+        }
+        out.push_str(
+            "  An uploaded file arrives as an absolute path under one of them. Read it \
+             with that exact path.\n",
+        );
+    }
+    out.push_str(
+        "- Read before writing. Prefer a small targeted edit over rewriting a whole file.\n",
+    );
     out
 }
 
@@ -208,6 +233,7 @@ mod tests {
         PromptContext {
             channel: channel.into(),
             workspace: PathBuf::from("/tmp/ws"),
+            extra_roots: Vec::new(),
             os: "windows".into(),
             tools: vec!["read_file".into(), "write_file".into()],
         }
@@ -218,6 +244,23 @@ mod tests {
         let prompt = build_system_prompt(&ctx("telegram"));
         assert!(prompt.contains("windows"), "{prompt}");
         assert!(prompt.contains("/tmp/ws"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_names_the_extra_roots() {
+        // A file the model cannot name is a file it cannot read, and it
+        // concludes the upload failed.
+        let ctx = ctx("api").with_extra_root(PathBuf::from("/data/media"));
+        let prompt = build_system_prompt(&ctx);
+        assert!(prompt.contains("/data/media"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_does_not_claim_absolute_paths_are_refused() {
+        // They are not, as long as they are inside an allowed root. Saying so
+        // made the model refuse to open an uploaded file by its absolute path.
+        let prompt = build_system_prompt(&ctx("api"));
+        assert!(!prompt.contains("Absolute paths"), "{prompt}");
     }
 
     #[test]

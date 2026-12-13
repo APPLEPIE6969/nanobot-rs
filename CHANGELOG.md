@@ -16,6 +16,100 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Accept uploads through the API
+
+`POST /v1/chat/completions` now takes an image or a file two ways: as a
+`data:` URL inside the JSON body, or as a `multipart/form-data` upload. Both
+end up as a file in the instance's media directory, under a unique name, with
+the path named in the prompt so the agent can open it.
+
+A remote image URL is refused with upstream's message. Fetching an image from
+the internet on the caller's behalf would turn the API into an SSRF proxy with
+no guard at all.
+
+**The uploaded file has to be readable, and that took two changes.** The file
+lands in the media directory, which is outside the workspace, and the file
+tools are rooted at the workspace — so the file existed on disk and no tool
+could open it. The agent told the user the file "does not exist in the
+workspace", which was true of the workspace and false of the disk.
+
+The first fix made the media directory an extra allowed root for the read
+tools. The second was the prompt: it said "Absolute paths and paths escaping
+it are refused", so the model looked at the absolute path of the uploaded
+file, decided it was outside the workspace, and never tried it. It spent
+several turns guessing at relative paths instead. The prompt now names the
+allowed roots and says an uploaded file arrives as an absolute path under one
+of them.
+
+**The workspace boundary now matches upstream.** A path is resolved — through
+the filesystem, so a symlink pointing out of the tree is caught — and then
+checked for containment, rather than being rejected because it contains a
+dot-dot. `sub/../notes.txt` is inside the workspace and is allowed;
+`../notes.txt` is not. The refusal carries upstream's wording and its note
+that the boundary is not transient, so a model does not retry with a shell
+command.
+
+Verified live, through the running API:
+
+```
+multipart upload of a text file      -> the agent read it and replied "PLATYPUS"
+base64 data URL of a text file       -> the agent read it and replied "WALRUS"
+a remote image URL                   -> HTTP 400, upstream's refusal message
+```
+
+fmt, clippy -D warnings, build clean; 949 tests pass.
+
+## 13-12-2026 - Give the agent the web, and make the security policy real
+
+Two pieces that belong together: the web tools need a policy layer to be safe,
+and the policy layer was missing anyway.
+
+**A new `nanobot-security` crate** holds the two boundaries:
+
+- The **SSRF guard** resolves a hostname and checks the addresses, not the
+  spelling of the URL. Every address a name resolves to is checked, because
+  DNS can answer with a public address and a private one at the same time.
+  IPv4-mapped IPv6 addresses are normalised first, so `::ffff:127.0.0.1`
+  cannot slip past a block list written for `127.0.0.0/8`. Each redirect hop
+  is validated before it is requested, and the response's *actual peer
+  address* is checked after the connection — so a name that resolves
+  differently the second time cannot get through the gap between the check
+  and the fetch.
+- The **workspace boundary** resolves a path and requires it to land inside a
+  granted root, with upstream's boundary note attached to the refusal: a
+  model that thinks the refusal is temporary will try a shell command next.
+
+**`web_fetch` and `web_search`** are new tools. `web_fetch` pulls a page and
+extracts readable text locally; `web_search` supports DuckDuckGo, Wikipedia,
+Brave, Tavily and SearXNG.
+
+The local extraction is a deliberate divergence. Upstream forwards every URL
+to the Jina Reader by default, which discloses it to a third party. A user who
+asked the agent to read a page did not ask for the page to be sent to somebody
+else, so `useJinaReader` defaults to off here and the local extractor does the
+work. The error messages carry the workaround rather than just the failure —
+a search engine that needs no key will not always answer, and when it does not
+the message names the providers that do.
+
+**`tools.restrictToWorkspace` now does something.** It was documented as
+controlling whether tool access stays inside the workspace and defaulted to
+`false`; the file tools ignored it and were always restricted. The switch is
+real in both directions now. **This makes the default less safe than the
+accident was**: a user who leaves the setting off gets full file access, which
+is upstream's behaviour and what the key says. Turning it on confines the file
+tools to the workspace.
+
+`tools.web` is modelled rather than preserved verbatim, and the search
+credential is never serialised — a config dump must not leak it, the same way
+`api.api_key` is not written.
+
+Verified live: `web_fetch` on `https://example.com/` returned the page's text;
+`web_fetch` on `http://127.0.0.1:1/` was refused with upstream's exact
+message; `web_search` with the Wikipedia provider returned real titles, URLs
+and snippets.
+
+fmt, clippy -D warnings, build clean; 924 tests pass.
+
 ## 13-12-2026 - Run the gateway as a Windows service
 
 `nanobot service install` registers the gateway with the service control

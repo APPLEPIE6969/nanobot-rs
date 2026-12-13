@@ -30,12 +30,18 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 
     let (_, provider) = nanobot_provider::resolve(&config, None)?;
     let model = config.agents.defaults.model.clone();
-    let agent = AgentLoop::new(
+    // The media directory is readable by the file tools: a Telegram download
+    // that no tool can open is a download the agent cannot answer about.
+    let media_root = paths::media_dir(&config_path);
+    let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
         ))),
         provider,
-        shared_tools(workspace_root(&config)),
+        shared_tools(
+            nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
+                .with_extra_read_root(media_root.clone()),
+        ),
         LoopConfig {
             model,
             temperature: Some(config.agents.defaults.temperature),
@@ -44,6 +50,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             compact_trigger_chars: Some(nanobot_tools::agent_loop::COMPACT_TRIGGER_CHARS),
         },
         workspace_root(&config),
+        vec![media_root.clone()],
     );
 
     let bus = MessageBus::new();

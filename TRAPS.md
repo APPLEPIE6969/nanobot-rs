@@ -56,6 +56,131 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A file the model cannot name is a file it cannot read
+
+An uploaded file landed in the media directory, outside the workspace. The
+media directory was made an extra allowed root for the read tools, so the
+policy was satisfied — and the agent still could not read the file.
+
+The prompt said:
+
+> Tool paths are relative to that directory. Absolute paths and paths escaping
+> it are refused.
+
+The model was handed an absolute path, read the rule, concluded the path was
+outside the workspace, and never tried it. It spent several turns guessing
+relative paths (`media/api/030452f093c6.txt`) and reading unrelated files
+looking for the one it had been given.
+
+The fix was the prompt: the allowed roots are named, and the prompt says an
+uploaded file arrives as an absolute path under one of them.
+
+Generalisable: a policy is only half the contract. The other half is telling
+the model what the policy permits, because a model that believes a path is
+forbidden will not try it — and will report "the file does not exist" rather
+than "I am not allowed to read that file". The first is a wrong claim about
+the world; the second is what actually happened.
+
+### A path is resolved and then checked, not rejected for containing a dot-dot
+
+The old resolver refused any path containing `..`, and any absolute path.
+That is stricter than upstream, and stricter in a way that is wrong: `sub/../notes.txt`
+lands inside the workspace and is a perfectly ordinary path.
+
+Upstream resolves the path — following symlinks — and then checks whether it
+is inside the root. That is the better rule for two reasons: it accepts the
+paths that are actually fine, and it catches the one that is not, a symlink
+inside the workspace pointing outside it. A lexical check misses that
+entirely, because the path never spells the escape.
+
+The refusal carries upstream's note that the boundary is not transient. A
+model that believes the refusal is temporary will try a shell command next,
+and the shell has its own rules, and the boundary is now a suggestion rather
+than a boundary.
+
+### A URL is checked after it is resolved, not before it is read
+
+`http://evil.test` and `http://127.0.0.1` are the same request as far as the
+network is concerned, and only one of them is written down as an address. So
+the SSRF guard resolves the hostname and checks the **addresses** — every one
+of them, because DNS can answer with a public address and a private one at the
+same time.
+
+Three details that are each a hole on their own:
+
+- **IPv4-mapped IPv6 addresses.** `::ffff:127.0.0.1` is the same address as
+  `127.0.0.1`, but it does not match the IPv4 loopback range unless it is
+  converted first. Without the conversion it is a way straight past the block
+  list.
+- **The redirect chain.** Each hop is resolved and checked before it is
+  requested. An automatic redirect policy fetches the next hop before anything
+  has looked at it, which is exactly the window an attacker wants.
+- **The gap between checking and connecting.** The hostname is resolved twice:
+  once for the check, once when the socket opens. A name that answers
+  differently the second time gets through a check that only looks at the
+  first answer. So the response's *actual peer address* is checked too, after
+  the connection is made and before any content is used.
+
+The last one is why the guard does not pin DNS. Pinning is the other way to
+close the gap, and it is harder: a client is built once and its overrides are
+fixed at build time, so pinning one hostname means one client per hostname and
+the connection pool goes with it.
+
+### A search engine that needs no key will not always answer
+
+DuckDuckGo's HTML endpoint answers a plain request with an anti-bot challenge
+about half the time from the same machine, a minute apart. Mojeek answers
+with a captcha. Marginalia answers with a help page.
+
+This is not a bug to be fixed in the client; it is what scraping a search
+engine is in 2026. The keyless path is implemented and it works when the
+service lets it through, and the error message when it does not says what to
+do instead:
+
+> DuckDuckGo returned no parseable results — it is probably showing an
+> anti-bot challenge. Set tools.web.search.provider to another provider:
+> 'wikipedia' needs no key, 'brave' and 'tavily' need tools.web.search.apiKey,
+> and 'searxng' need tools.web.search.baseUrl.
+
+Wikipedia is in the list because it *is* reliably reachable with no key. Its
+robot policy asks for an agent that identifies itself, and answers a browser
+impersonation with a 429 and a note about automation — so the API providers
+send an honest user agent and the scraping providers send a browser-shaped
+one.
+
+Generalisable: when a dependency is unreliable, the error has to carry the
+workaround. "Search failed" sends the user looking; "search failed, here are
+the three providers that need a key and the one that does not" lets them fix
+it in thirty seconds.
+
+### An inline tag must not leave a space behind
+
+The HTML extractor replaced every tag with a space. `<b>snippet</b>.` came out
+as `snippet .`, and the model reads that as a typo in the source rather than
+as markup — which is worse than not extracting at all, because it changes the
+meaning of the page.
+
+Block-level tags become a newline. Inline tags become nothing. The distinction
+is the whole job.
+
+### A setting that does nothing is worse than no setting
+
+`tools.restrictToWorkspace` was documented as controlling whether tool access
+stays inside the workspace, and defaulted to `false`. The file tools ignored
+it entirely and were *always* restricted.
+
+So the setting was wrong in both directions: a user who turned it on got the
+behaviour they already had, and a user who left it off — the default — got
+behaviour they had not asked for. Nothing said so, because a config key that
+is read and ignored looks exactly like one that is honoured.
+
+The fix made the switch real. It is worth noticing that the *safe* behaviour
+was the one the code did by accident, and the change made the default less
+safe. That is the correct outcome for fidelity and the wrong one for a
+running installation, which is why it is called out here rather than buried:
+a user upgrading should know that `restrictToWorkspace: false` now means what
+it says.
+
 ### `read_only` must default to `false`
 
 The safe default is the one that cannot lose data. `concurrency_safe` derives

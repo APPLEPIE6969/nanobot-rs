@@ -6,6 +6,7 @@ members = [
     "crates/nanobot-bus",
     "crates/nanobot-provider",
     "crates/nanobot-tools",
+    "crates/nanobot-security",
     "crates/nanobot-api",
     "crates/nanobot-cli",
 ]
@@ -25,12 +26,13 @@ nanobot-config = { path = "crates/nanobot-config" }
 nanobot-bus = { path = "crates/nanobot-bus" }
 nanobot-provider = { path = "crates/nanobot-provider" }
 nanobot-tools = { path = "crates/nanobot-tools" }
+nanobot-security = { path = "crates/nanobot-security" }
 nanobot-api = { path = "crates/nanobot-api" }
 
 # Async
 tokio = { version = "1.44", features = ["full"] }
 # The OpenAI-compatible API server.
-axum = "0.7"
+axum = { version = "0.7", features = ["multipart"] }
 tower-http = { version = "0.5", features = ["trace", "cors"] }
 tokio-util = "0.7"
 futures = "0.3"

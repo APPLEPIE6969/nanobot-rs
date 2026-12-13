@@ -6,7 +6,9 @@ pub mod commands;
 pub mod compaction;
 pub mod filesystem;
 pub mod gateway;
+pub mod html;
 pub mod markdown;
+pub mod policy;
 pub mod prompts;
 pub mod registry;
 pub mod runner;
@@ -15,18 +17,21 @@ pub mod streaming;
 pub mod telegram;
 pub mod telegram_channel;
 pub mod tool;
+pub mod web;
 pub mod write;
 
 pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools};
 pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
 pub use markdown::to_telegram_html;
+pub use policy::ToolPolicy;
 pub use prompts::{PromptContext, build_system_prompt};
 pub use registry::{ToolCall, ToolRegistry, execute_call, execute_tool_calls};
 pub use runner::{AgentRunResult, AgentRunSpec, RunStopReason};
 pub use streaming::{STREAM_INTERVAL, StreamPublisher};
 pub use telegram_channel::{TelegramChannel, TelegramConfig};
 pub use tool::{SharedTool, Tool, ToolResult, tool_schema};
+pub use web::{WebFetch, WebSearch};
 pub use write::write_tools;
 
 #[cfg(test)]

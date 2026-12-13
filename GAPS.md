@@ -34,16 +34,29 @@ upstream's total surface.
 | `audio/` | 263 | not started |
 | `web/` | — | not started |
 
-## Tools: 5 of ~28
+## Tools: 7 of ~28
 
-**Implemented:** `read_file`, `list_dir`, `write_file`, `edit_file`, plus the
-`Tool` trait, registry and batch executor.
+**Implemented:** `read_file`, `list_dir`, `write_file`, `edit_file`, plus
+`web_fetch` and `web_search`, and the `Tool` trait, registry and batch
+executor.
+
+**The web tools are done, with a deliberate divergence.** `web_fetch` extracts
+text locally rather than forwarding the URL to the Jina Reader, because
+forwarding discloses it to a third party. `web_search` supports DuckDuckGo
+(keyless, unreliable — search engines answer with anti-bot challenges),
+Wikipedia (keyless, reliable), Brave, Tavily and SearXNG.
+
+The security layer under them is a new `nanobot-security` crate: an SSRF
+guard that checks resolved addresses, and a workspace-boundary policy. What
+is still missing is the part upstream puts *above* that: a per-turn workspace
+scope that the WebUI can switch, and a system sandbox. `nanobot-security`'s
+`WorkspaceScope` is the shape for it and the resolver is not written.
 
 **Missing, largest first** (upstream line counts as a size signal):
 
 | Tool | Lines | Notes |
 |---|---|---|
-| `web.py` | 1,216 | search + fetch. Also drives SSRF checks upstream. |
+| `web.py` | 1,216 | **done**: `web_fetch` + `web_search`. Local extraction, not the Jina Reader. |
 | `mcp.py` | 1,497 | MCP client. Plan says `rmcp` 3.5.x. |
 | `shell.py` | 1,059 | needs Windows job-object handling upstream. |
 | `search.py` | 845 | |
@@ -91,13 +104,16 @@ restore-workspace`.
 - **Pairing** — `pairing/store.py` plus per-channel pairing flows. The allow-list
   in the Telegram channel covers the single-user case; pairing is the flow for
   adding someone without editing config.
-- **Security policy** — `security/` has `workspace_access.py`,
-  `workspace_policy.py` and `network.py` (748 lines). This is SSRF and
-  workspace-boundary enforcement. **We enforce workspace containment in
-  `resolve_in`, but there is no policy layer above it.**
+- ~~**Security policy**~~ — **mostly done**, in a new `nanobot-security` crate:
+  the SSRF guard (`network.py`) and the workspace-boundary policy
+  (`workspace_policy.py`) are ported, with upstream's error strings. What is
+  not done is `workspace_access.py`'s per-turn scope: the WebUI cannot switch
+  the project directory or the access mode mid-session, and there is no system
+  sandbox (bwrap, seatbelt) under the application-level guards. `nanobot-security`'s
+  `WorkspaceScope` is the shape for it and the resolver is not written.
 - **Skills and templates** — entirely absent.
 - **Cron and triggers** — 2,056 lines combined.
-- ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, and `session_id` isolation. Not done: base64 and multipart uploads, and the `/v1/responses` surface.
+- ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`). Not done: the `/v1/responses` surface.
 - ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
   remove | start | stop | restart | status`. The NSSM invocation follows
   open-vibe's, which is credited in `NOTICE.md`. The config and workspace are

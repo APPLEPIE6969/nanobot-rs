@@ -14,7 +14,7 @@ use std::io::Write as _;
 
 use nanobot_bus::SessionStore;
 use nanobot_config::Config;
-use nanobot_config::paths::sessions_dir;
+use nanobot_config::paths::{media_dir, sessions_dir};
 use nanobot_provider::{EventSink, GenerationSettings, StreamEvent};
 use nanobot_tools::{AgentLoop, LoopConfig, LoopError, shared_tools};
 use nanobot_types::InboundMessage;
@@ -223,9 +223,13 @@ pub async fn run_once(
     // that had already drifted -- only the buffered branch persisted the reply.
     // The loop owns all of it; the CLI only chooses how to render.
     let (provider_name, provider) = nanobot_provider::resolve(config, None)?;
-    let tools = shared_tools(workspace_root(config));
+    let media_root = media_dir(config_path);
+    let tools = shared_tools(
+        nanobot_tools::ToolPolicy::from_config(config, workspace_root(config))
+            .with_extra_read_root(media_root.clone()),
+    );
 
-    let agent_loop = AgentLoop::new(
+    let agent_loop = AgentLoop::with_extra_read_roots(
         std::sync::Arc::new(SessionStore::new(sessions_dir(config_path))),
         provider,
         tools,
@@ -237,6 +241,7 @@ pub async fn run_once(
             compact_trigger_chars: Some(nanobot_tools::agent_loop::COMPACT_TRIGGER_CHARS),
         },
         workspace_root(config),
+        vec![media_root],
     );
 
     let inbound = InboundMessage {

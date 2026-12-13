@@ -92,6 +92,32 @@ Point it at a model:
 The config is read from `~/.nanobot/config.json` (`%USERPROFILE%\.nanobot\` on
 Windows), or from `-c <path>`.
 
+### The parts you are likely to change
+
+```json
+{
+  "tools": {
+    "restrictToWorkspace": true,
+    "web": {
+      "enable": true,
+      "search": { "provider": "wikipedia", "maxResults": 5 }
+    }
+  },
+  "service": { "name": "nanobot" }
+}
+```
+
+- **`tools.restrictToWorkspace`** — `true` confines the file tools to the
+  workspace. The default is `false`, which is upstream's behaviour: the
+  workspace is where relative paths resolve, and absolute paths are taken as
+  written.
+- **`tools.web.search.provider`** — `duckduckgo` (no key, but search engines
+  answer with anti-bot challenges), `wikipedia` (no key, reliable),
+  `brave`, `tavily` (both need `tools.web.search.apiKey`), or `searxng`
+  (needs `tools.web.search.baseUrl`).
+- **`service.name`** — the Windows service name, remembered so
+  `nanobot service start` addresses the same service without a flag.
+
 ## Run
 
 ```bash
@@ -119,6 +145,12 @@ It binds `127.0.0.1` by default. **A non-loopback bind requires `api.api_key`** 
 the server refuses to start without one, because an unauthenticated API is an
 open relay to a paid model. `session_id` isolates conversations, and `/health`
 needs no credential so a load balancer can use it.
+
+It takes uploads too, the way OpenAI's API does: an image or a file as a
+`data:` URL in the JSON body, or as a `multipart/form-data` request. The file
+is saved to the instance's media directory and its path is handed to the
+agent, which can then read it. A *remote* image URL is refused — fetching one
+would make this an open proxy into whatever the server can reach.
 
 ### As a Windows service
 
@@ -180,9 +212,16 @@ addresses all of them, not five replies.
 - **Telegram** — long polling, streaming partials, HTML markdown with native tables,
   forum topics, and an account allow-list.
 - **An OpenAI-compatible API** — `POST /v1/chat/completions` (streaming and not),
-  `GET /v1/models`, `GET /health`, bearer auth, and `session_id` isolation.
-- **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, with adjacent-call
-  batching and schema validation matching upstream's `cast_params`.
+  `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and
+  uploads as base64 `data:` URLs or `multipart/form-data`.
+- **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `web_fetch`,
+  `web_search`, with adjacent-call batching and schema validation matching
+  upstream's `cast_params`.
+- **A security policy, not just a hope** — an SSRF guard that resolves a
+  hostname and checks the addresses it resolves to, and a workspace-boundary
+  policy for the file tools. `tools.restrictToWorkspace` confines the file
+  tools to the workspace; leave it off and they are not confined, which is
+  upstream's behaviour and what the key says.
 - **Memory** — session transcripts, and compaction into checkpoints.
 - **Windows service** — `nanobot service install` registers the gateway with the
   service control manager through NSSM, so it starts at boot and restarts itself

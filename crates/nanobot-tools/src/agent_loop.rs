@@ -104,6 +104,11 @@ pub struct AgentLoop {
     /// Where the agent's tools are rooted. The system prompt tells the model this,
     /// so it must be the same path the tools actually use.
     workspace: std::path::PathBuf,
+    /// Other roots the read tools may reach.
+    ///
+    /// Named in the system prompt. A file the model cannot name is a file it
+    /// cannot read, and it concludes the upload failed.
+    extra_read_roots: Vec<std::path::PathBuf>,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -120,11 +125,28 @@ impl AgentLoop {
         config: LoopConfig,
         workspace: std::path::PathBuf,
     ) -> Self {
+        Self::with_extra_read_roots(store, provider, tools, config, workspace, Vec::new())
+    }
+
+    /// Builds a loop whose read tools may also reach other roots.
+    ///
+    /// The roots are named in the system prompt as well as enforced by the
+    /// tools, because an allowed path the model does not know about is an
+    /// allowed path it will never use.
+    pub fn with_extra_read_roots(
+        store: Arc<SessionStore>,
+        provider: Arc<dyn Provider>,
+        tools: Arc<ToolRegistry>,
+        config: LoopConfig,
+        workspace: std::path::PathBuf,
+        extra_read_roots: Vec<std::path::PathBuf>,
+    ) -> Self {
         Self {
             store,
             provider,
             tools,
             workspace,
+            extra_read_roots,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -157,11 +179,14 @@ impl AgentLoop {
     /// Public so the CLI and the gateway can preview it, and so tests can assert
     /// on what the model is actually told without running a turn.
     pub fn system_prompt_for(&self, inbound: &InboundMessage) -> String {
-        let ctx = PromptContext::detect(
+        let mut ctx = PromptContext::detect(
             &inbound.channel,
             &self.workspace,
             self.tools.names().iter().map(|n| n.to_string()).collect(),
         );
+        for root in &self.extra_read_roots {
+            ctx = ctx.with_extra_root(root.clone());
+        }
         build_system_prompt(&ctx)
     }
 
@@ -558,13 +583,43 @@ fn now_millis() -> i64 {
 ///
 /// Returns an `Arc` so the loop and any MCP provider can share one registry
 /// rather than each holding a copy that could disagree.
-pub fn shared_tools(root: std::path::PathBuf) -> Arc<ToolRegistry> {
+///
+/// The web tools are built here rather than by the caller so that they get the
+/// same network policy as everything else. A registry assembled from parts
+/// could end up with a web tool that has no SSRF guard, and nothing would say
+/// so.
+pub fn shared_tools(policy: crate::policy::ToolPolicy) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
-    for tool in crate::read_only_tools(&root) {
+    for tool in crate::read_only_tools(
+        &policy.workspace,
+        policy.restrict_to_workspace,
+        policy.extra_read_roots.clone(),
+    ) {
         registry.register(tool);
     }
-    for tool in crate::write_tools(&root) {
+    for tool in crate::write_tools(&policy.workspace, policy.restrict_to_workspace) {
         registry.register(tool);
+    }
+    if policy.web.enable {
+        let user_agent = policy.web.user_agent.clone();
+        if let Ok(tool) = crate::web::WebFetch::new(
+            policy.network.clone(),
+            policy.web.fetch.clone(),
+            user_agent.clone(),
+        ) {
+            registry.register(std::sync::Arc::new(tool));
+        } else {
+            tracing::warn!("the web fetch tool could not be built; its HTTP client failed");
+        }
+        if let Ok(tool) = crate::web::WebSearch::new(
+            policy.network.clone(),
+            policy.web.search.clone(),
+            user_agent,
+        ) {
+            registry.register(std::sync::Arc::new(tool));
+        } else {
+            tracing::warn!("the web search tool could not be built; its HTTP client failed");
+        }
     }
     Arc::new(registry)
 }
@@ -906,12 +961,35 @@ mod tests {
     #[test]
     fn shared_tools_include_reads_and_writes() {
         let tmp = temp();
-        let tools = shared_tools(tmp.0.clone());
+        let tools = shared_tools(crate::policy::ToolPolicy::new(tmp.0.clone()));
         assert!(tools.get("read_file").is_some());
         assert!(tools.get("write_file").is_some());
         // Writes must stay out of a parallel batch.
         assert!(!tools.get("write_file").unwrap().concurrency_safe());
         assert!(tools.get("read_file").unwrap().concurrency_safe());
+    }
+
+    #[test]
+    fn the_web_tools_are_registered_when_they_are_enabled() {
+        let tmp = temp();
+        let mut policy = crate::policy::ToolPolicy::new(tmp.0.clone());
+        policy.web.enable = true;
+        let tools = shared_tools(policy);
+        assert!(tools.get("web_fetch").is_some());
+        assert!(tools.get("web_search").is_some());
+        // Both are read-only, so they may share a parallel batch.
+        assert!(tools.get("web_fetch").unwrap().concurrency_safe());
+        assert!(tools.get("web_search").unwrap().concurrency_safe());
+    }
+
+    #[test]
+    fn the_web_tools_are_absent_when_they_are_disabled() {
+        let tmp = temp();
+        let mut policy = crate::policy::ToolPolicy::new(tmp.0.clone());
+        policy.web.enable = false;
+        let tools = shared_tools(policy);
+        assert!(tools.get("web_fetch").is_none());
+        assert!(tools.get("web_search").is_none());
     }
 
     /// A provider that answers a summarisation request with a fixed summary and

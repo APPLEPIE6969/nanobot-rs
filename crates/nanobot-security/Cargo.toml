@@ -1,0 +1,18 @@
+[package]
+name = "nanobot-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Workspace boundary and SSRF policy for nanobot-rs."
+
+[dependencies]
+ipnet = "2"
+url = "2"
+thiserror.workspace = true
+tokio = { workspace = true }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

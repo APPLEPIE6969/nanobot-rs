@@ -29,7 +29,8 @@ pub use schema::{
     AgentDefaults, AgentsConfig, ApiConfig, BedrockProviderConfig, ChannelsConfig, Config,
     DreamConfig, FallbackCandidate, GatewayConfig, HeartbeatConfig, InlineFallbackConfig,
     McpServerConfig, ModelPresetConfig, ProviderConfig, ProvidersConfig, ResolvedProvider,
-    ServiceConfig, ToolsConfig, TranscriptionConfig,
+    ServiceConfig, ToolsConfig, TranscriptionConfig, WebFetchConfig, WebSearchConfig,
+    WebToolsConfig,
 };
 
 /// Resolved filesystem locations for one running instance.

@@ -24,6 +24,7 @@ use std::path::PathBuf;
 /// Creates or overwrites a file.
 struct WriteFile {
     root: PathBuf,
+    restrict: bool,
 }
 
 #[async_trait]
@@ -64,7 +65,7 @@ impl Tool for WriteFile {
         ) else {
             return ToolResult::err("write_file requires 'path' and 'content'");
         };
-        let target = match resolve_in(&self.root, path) {
+        let target = match resolve_in(&self.root, path, self.restrict, &[]) {
             Ok(target) => target,
             Err(message) => return ToolResult::err(message),
         };
@@ -88,6 +89,7 @@ impl Tool for WriteFile {
 /// when the file is not what the model believed it was.
 struct EditFile {
     root: PathBuf,
+    restrict: bool,
 }
 
 #[async_trait]
@@ -130,7 +132,7 @@ impl Tool for EditFile {
         ) else {
             return ToolResult::err("edit_file requires 'path', 'old_string' and 'new_string'");
         };
-        let target = match resolve_in(&self.root, path) {
+        let target = match resolve_in(&self.root, path, self.restrict, &[]) {
             Ok(target) => target,
             Err(message) => return ToolResult::err(message),
         };
@@ -161,11 +163,17 @@ impl Tool for EditFile {
 }
 
 /// Builds the workspace-writing tools rooted at `root`.
-pub fn write_tools(root: impl Into<PathBuf>) -> Vec<std::sync::Arc<dyn Tool>> {
+///
+/// `restrict` is the workspace restriction: with it on, every path must stay
+/// inside the workspace.
+pub fn write_tools(root: impl Into<PathBuf>, restrict: bool) -> Vec<std::sync::Arc<dyn Tool>> {
     let root = root.into();
     vec![
-        std::sync::Arc::new(WriteFile { root: root.clone() }),
-        std::sync::Arc::new(EditFile { root }),
+        std::sync::Arc::new(WriteFile {
+            root: root.clone(),
+            restrict,
+        }),
+        std::sync::Arc::new(EditFile { root, restrict }),
     ]
 }
 
@@ -248,7 +256,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nb-write-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let tools = write_tools(dir.clone());
+        let tools = write_tools(dir.clone(), true);
         (dir, tools)
     }
 
@@ -361,7 +369,7 @@ mod tests {
     fn write_tools_are_never_batched() {
         // Two concurrent writes to one file interleave into a result neither
         // caller asked for. This is the property that keeps writes sequential.
-        for tool in write_tools(std::env::temp_dir()) {
+        for tool in write_tools(std::env::temp_dir(), true) {
             assert!(!tool.read_only());
             assert!(!tool.concurrency_safe());
             assert!(tool.exclusive());

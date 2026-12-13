@@ -18,7 +18,8 @@
 //! 3. **`/health` is unauthenticated.** A health check that needs a credential
 //!    is a health check a load balancer cannot make.
 
-use axum::extract::State;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -26,9 +27,14 @@ use axum::{Json, Router};
 use nanobot_config::ApiConfig;
 use nanobot_tools::AgentLoop;
 
+pub mod media;
 pub mod wire;
 
-pub use wire::{ChatCompletion, ChatCompletionChunk, ChatRequest, ErrorBody, Health, ModelList};
+pub use media::{MediaError, save_base64_data_url, save_upload};
+pub use wire::{
+    ChatCompletion, ChatCompletionChunk, ChatMessage, ChatRequest, ContentPart, ErrorBody, Health,
+    MessageContent, ModelList, RequestMessage,
+};
 
 /// What went wrong starting or serving the API.
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +58,18 @@ struct ServerState {
     api_key: String,
     /// The model reported to clients.
     model: String,
+    /// Where uploaded media is written.
+    media_dir: std::path::PathBuf,
 }
+
+/// The largest request body the server accepts.
+///
+/// 20 MB, because a 10 MB file becomes roughly 13 MB of base64 in a JSON
+/// body, and the file limit and the body limit have to agree.
+const MAX_BODY_BYTES: usize = 20 * 1024 * 1024;
+
+/// The text used when a multipart upload carries no message of its own.
+const DEFAULT_UPLOAD_PROMPT: &str = "Please analyse the uploaded file.";
 
 /// Serves the OpenAI-compatible API until the process is stopped.
 ///
@@ -66,6 +83,22 @@ pub async fn serve(
     config: &ApiConfig,
     model: impl Into<String>,
 ) -> Result<(), ApiError> {
+    serve_in(agent, config, model, std::env::temp_dir()).await
+}
+
+/// Serves the API, writing uploaded media into a chosen directory.
+///
+/// # Errors
+///
+/// Returns [`ApiError::UnauthenticatedBind`] when the bind address is reachable
+/// from outside the machine and no key is configured, and [`ApiError::Startup`]
+/// when the socket cannot be bound.
+pub async fn serve_in(
+    agent: AgentLoop,
+    config: &ApiConfig,
+    model: impl Into<String>,
+    media_dir: std::path::PathBuf,
+) -> Result<(), ApiError> {
     let exposed = !nanobot_config::is_loopback_host(&config.host);
     let api_key = config.api_key.trim().to_string();
     if exposed && api_key.is_empty() {
@@ -78,12 +111,16 @@ pub async fn serve(
         agent,
         api_key,
         model: model.into(),
+        media_dir,
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/v1/models", get(models))
-        .route("/v1/chat/completions", post(chat_completions))
+        .route(
+            "/v1/chat/completions",
+            post(chat_completions).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
         .with_state(state);
 
     let address = format!("{}:{}", config.host, config.port);
@@ -135,31 +172,152 @@ async fn models(State(state): State<ServerState>, headers: HeaderMap) -> Respons
 }
 
 /// `POST /v1/chat/completions` — the turn.
+///
+/// Accepts a JSON body or a `multipart/form-data` upload. The content type
+/// decides which, because a client attaching a file has to use multipart and
+/// there is nowhere else to say so.
 async fn chat_completions(
     State(state): State<ServerState>,
     headers: HeaderMap,
-    Json(request): Json<ChatRequest>,
+    body: Bytes,
 ) -> Response {
     if let Some(response) = authorise(&state, &headers) {
         return response;
     }
-    if request.messages.is_empty() {
-        return error_response(StatusCode::BAD_REQUEST, "messages must not be empty");
-    }
-    // Only the user turns are sent. The agent has its own system prompt, and
-    // forwarding a client's would put two instructions in conflict.
-    let prompt = request
-        .messages
-        .iter()
-        .filter(|m| m.role == "user")
-        .map(|m| m.content.clone())
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if prompt.trim().is_empty() {
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let parsed = if content_type.starts_with("multipart/form-data") {
+        match parse_multipart(&state, body, &content_type).await {
+            Ok(parsed) => parsed,
+            Err(err) => return err.into_response(),
+        }
+    } else {
+        match parse_json(&state, &body) {
+            Ok(parsed) => parsed,
+            Err(err) => return err.into_response(),
+        }
+    };
+
+    if parsed.prompt.trim().is_empty() {
         return error_response(
             StatusCode::BAD_REQUEST,
             "messages must contain at least one user message",
         );
+    }
+
+    let inbound = nanobot_types::InboundMessage {
+        channel: "api".into(),
+        sender_id: parsed.user.unwrap_or_else(|| "api".into()),
+        chat_id: parsed.session.clone(),
+        content: parsed.prompt,
+        media: parsed.media,
+        metadata: Default::default(),
+        // The session key is the caller's, so two callers cannot read each
+        // other's history. Without this both would share `api:default`.
+        session_key_override: Some(format!("api:{}", parsed.session)),
+        require_existing_session: false,
+    };
+
+    if parsed.stream {
+        stream_response(&state, inbound)
+    } else {
+        complete_response(&state, inbound).await
+    }
+}
+
+/// A request, after its body has been read.
+struct ParsedRequest {
+    /// The text sent to the agent.
+    prompt: String,
+    /// Paths of the media the request carried.
+    media: Vec<String>,
+    /// The conversation this request belongs to.
+    session: String,
+    /// The end-user identifier, when the client sent one.
+    user: Option<String>,
+    /// Whether the reply should be streamed.
+    stream: bool,
+}
+
+/// Why a request body could not be read.
+///
+/// A small enum rather than a `Response`, so the parsing functions can return
+/// an error without carrying a whole response body around.
+#[derive(Debug)]
+enum BodyError {
+    /// The body was malformed.
+    BadRequest(String),
+    /// The body carried a file over the limit.
+    TooLarge(String),
+    /// The body could not be saved.
+    Internal(String),
+}
+
+impl BodyError {
+    /// The response this error becomes.
+    fn into_response(self) -> Response {
+        match self {
+            BodyError::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, &message),
+            BodyError::TooLarge(message) => error_response(StatusCode::PAYLOAD_TOO_LARGE, &message),
+            BodyError::Internal(message) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, &message)
+            }
+        }
+    }
+}
+
+/// Reads a JSON request body.
+fn parse_json(state: &ServerState, body: &[u8]) -> Result<ParsedRequest, BodyError> {
+    let request: ChatRequest = match serde_json::from_slice(body) {
+        Ok(request) => request,
+        Err(err) => {
+            return Err(BodyError::BadRequest(format!(
+                "the request body is not valid JSON: {err}"
+            )));
+        }
+    };
+    if request.messages.is_empty() {
+        return Err(BodyError::BadRequest(
+            "messages must not be empty".to_string(),
+        ));
+    }
+
+    // Only the user turns are sent. The agent has its own system prompt, and
+    // forwarding a client's would put two instructions in conflict.
+    let mut prompt = String::new();
+    let mut media = Vec::new();
+    for message in request.messages.iter().filter(|m| m.role == "user") {
+        let text = message.content.text();
+        if !text.trim().is_empty() {
+            if !prompt.is_empty() {
+                prompt.push_str("\n\n");
+            }
+            prompt.push_str(&text);
+        }
+        for part in message.content.images() {
+            let Some(url) = part.image_url.as_deref() else {
+                continue;
+            };
+            if url.starts_with("data:") {
+                match save_base64_data_url(url, &state.media_dir) {
+                    Ok(Some(path)) => media.push(path.display().to_string()),
+                    Ok(None) => {}
+                    Err(err) => {
+                        return Err(BodyError::TooLarge(err.to_string()));
+                    }
+                }
+            } else if !url.is_empty() {
+                return Err(BodyError::BadRequest(
+                    "Remote image URLs are not supported. \
+                     Use base64 data URLs or upload files via multipart/form-data."
+                        .to_string(),
+                ));
+            }
+        }
     }
 
     let session = request
@@ -170,23 +328,111 @@ async fn chat_completions(
         .unwrap_or("default")
         .to_string();
 
-    let inbound = nanobot_types::InboundMessage {
-        channel: "api".into(),
-        sender_id: request.user.clone().unwrap_or_else(|| "api".into()),
-        chat_id: session.clone(),
-        content: prompt,
-        media: Vec::new(),
-        metadata: Default::default(),
-        // The session key is the caller's, so two callers cannot read each
-        // other's history. Without this both would share `api:default`.
-        session_key_override: Some(format!("api:{session}")),
-        require_existing_session: false,
-    };
+    Ok(ParsedRequest {
+        prompt: with_media_breadcrumbs(prompt, &media),
+        media,
+        session,
+        user: request.user,
+        stream: request.stream,
+    })
+}
 
-    if request.stream {
-        stream_response(&state, inbound)
+/// Reads a `multipart/form-data` request body.
+async fn parse_multipart(
+    state: &ServerState,
+    body: Bytes,
+    content_type: &str,
+) -> Result<ParsedRequest, BodyError> {
+    let request = axum::http::Request::builder()
+        .header(axum::http::header::CONTENT_TYPE, content_type)
+        .body(axum::body::Body::from(body))
+        .expect("a request with a content type is valid");
+    let mut multipart = Multipart::from_request(request, &()).await.map_err(|err| {
+        BodyError::BadRequest(format!("the multipart body could not be read: {err}"))
+    })?;
+
+    let mut text = String::new();
+    let mut session = String::new();
+    let mut user = String::new();
+    let mut media = Vec::new();
+
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                return Err(BodyError::BadRequest(format!(
+                    "the multipart body could not be read: {err}"
+                )));
+            }
+        };
+        let Some(name) = field.name().map(str::to_string) else {
+            continue;
+        };
+        match name.as_str() {
+            "message" => {
+                text = field.text().await.map_err(|err| {
+                    BodyError::BadRequest(format!("the message could not be read: {err}"))
+                })?;
+            }
+            "session_id" => {
+                session = field.text().await.unwrap_or_default().trim().to_string();
+            }
+            "user" => {
+                user = field.text().await.unwrap_or_default().trim().to_string();
+            }
+            "files" => {
+                let filename = field.file_name().unwrap_or("upload.bin").to_string();
+                let bytes = field.bytes().await.map_err(|err| {
+                    BodyError::BadRequest(format!("the uploaded file could not be read: {err}"))
+                })?;
+                match save_upload(&filename, &bytes, &state.media_dir) {
+                    Ok(path) => media.push(path.display().to_string()),
+                    Err(MediaError::TooLarge(megabytes)) => {
+                        return Err(BodyError::TooLarge(format!(
+                            "File '{filename}' exceeds {megabytes}MB limit"
+                        )));
+                    }
+                    Err(err) => return Err(BodyError::Internal(err.to_string())),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if text.trim().is_empty() && !media.is_empty() {
+        text = DEFAULT_UPLOAD_PROMPT.to_string();
+    }
+    if session.is_empty() {
+        session = "default".to_string();
+    }
+
+    Ok(ParsedRequest {
+        prompt: with_media_breadcrumbs(text, &media),
+        media,
+        session,
+        user: if user.is_empty() { None } else { Some(user) },
+        stream: false,
+    })
+}
+
+/// Appends the media paths to the prompt.
+///
+/// The agent's tools can read a file, but it cannot guess that a file exists,
+/// so the path goes into the text as well as into the media list.
+fn with_media_breadcrumbs(prompt: String, media: &[String]) -> String {
+    if media.is_empty() {
+        return prompt;
+    }
+    let breadcrumbs = media
+        .iter()
+        .map(|path| format!("[image: {path}]"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if prompt.trim().is_empty() {
+        breadcrumbs
     } else {
-        complete_response(&state, inbound).await
+        format!("{prompt}\n{breadcrumbs}")
     }
 }
 
@@ -500,12 +746,20 @@ mod tests {
             agent,
             api_key: api_key.to_string(),
             model: model.to_string(),
+            media_dir: std::env::temp_dir().join(format!("nb-api-media-{}", std::process::id())),
         }
     }
 
-    fn body(messages: &str) -> ChatRequest {
-        serde_json::from_str(&format!(r#"{{"messages": [{messages}], "model": "m"}}"#))
-            .expect("should parse")
+    /// The raw bytes of a request, as the handler receives them.
+    fn json_body(messages: &str) -> Bytes {
+        Bytes::from(format!(r#"{{"messages": [{messages}], "model": "m"}}"#))
+    }
+
+    /// The raw bytes of a request that names its conversation.
+    fn json_body_for(messages: &str, session_id: &str) -> Bytes {
+        Bytes::from(format!(
+            r#"{{"messages": [{messages}], "model": "m", "session_id": "{session_id}"}}"#
+        ))
     }
 
     fn bearer(value: &str) -> HeaderMap {
@@ -535,9 +789,12 @@ mod tests {
         let dir = temp_dir("reply");
         let (agent, seen) = agent("the answer", &dir);
         let state = state(agent, "", "test-model");
-        let request = body(r#"{"role": "user", "content": "the question"}"#);
-
-        let response = chat_completions(State(state), HeaderMap::new(), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(r#"{"role": "user", "content": "the question"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::OK);
         // The agent saw the user's text. It is not the first message: the loop
@@ -562,13 +819,16 @@ mod tests {
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "", "test-model");
 
-        let mut first = body(r#"{"role": "user", "content": "one"}"#);
-        first.session_id = Some("alice".into());
-        let mut second = body(r#"{"role": "user", "content": "two"}"#);
-        second.session_id = Some("bob".into());
+        let first = r#"{"role": "user", "content": "one"}"#;
+        let second = r#"{"role": "user", "content": "two"}"#;
 
-        chat_completions(State(state.clone()), HeaderMap::new(), Json(first)).await;
-        chat_completions(State(state), HeaderMap::new(), Json(second)).await;
+        chat_completions(
+            State(state.clone()),
+            HeaderMap::new(),
+            json_body_for(first, "alice"),
+        )
+        .await;
+        chat_completions(State(state), HeaderMap::new(), json_body_for(second, "bob")).await;
 
         // Two separate transcripts, one per caller.
         let sessions = nanobot_bus::SessionStore::new(&dir);
@@ -583,10 +843,18 @@ mod tests {
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "", "test-model");
 
-        let request = body(r#"{"role": "user", "content": "one"}"#);
-        chat_completions(State(state.clone()), HeaderMap::new(), Json(request)).await;
-        let request = body(r#"{"role": "user", "content": "two"}"#);
-        chat_completions(State(state), HeaderMap::new(), Json(request)).await;
+        chat_completions(
+            State(state.clone()),
+            HeaderMap::new(),
+            json_body(r#"{"role": "user", "content": "one"}"#),
+        )
+        .await;
+        chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(r#"{"role": "user", "content": "two"}"#),
+        )
+        .await;
 
         let sessions = nanobot_bus::SessionStore::new(&dir);
         assert!(sessions.exists("api:default"));
@@ -598,10 +866,12 @@ mod tests {
         let dir = temp_dir("empty");
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "", "test-model");
-        let request: ChatRequest =
-            serde_json::from_str(r#"{"messages": []}"#).expect("should parse");
-
-        let response = chat_completions(State(state), HeaderMap::new(), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"messages": []}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
@@ -611,9 +881,12 @@ mod tests {
         let dir = temp_dir("no-user");
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "", "test-model");
-        let request = body(r#"{"role": "system", "content": "be terse"}"#);
-
-        let response = chat_completions(State(state), HeaderMap::new(), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(r#"{"role": "system", "content": "be terse"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
@@ -623,9 +896,12 @@ mod tests {
         let dir = temp_dir("wrong-key");
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "the-key", "test-model");
-        let request = body(r#"{"role": "user", "content": "hi"}"#);
-
-        let response = chat_completions(State(state), bearer("Bearer wrong"), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            bearer("Bearer wrong"),
+            json_body(r#"{"role": "user", "content": "hi"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
@@ -635,10 +911,12 @@ mod tests {
         let dir = temp_dir("right-key");
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "the-key", "test-model");
-        let request = body(r#"{"role": "user", "content": "hi"}"#);
-
-        let response =
-            chat_completions(State(state), bearer("Bearer the-key"), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            bearer("Bearer the-key"),
+            json_body(r#"{"role": "user", "content": "hi"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -651,9 +929,12 @@ mod tests {
         let state = state(agent, "the-key", "test-model");
         let mut headers = HeaderMap::new();
         headers.insert("x-api-key", "the-key".parse().expect("header value"));
-        let request = body(r#"{"role": "user", "content": "hi"}"#);
-
-        let response = chat_completions(State(state), headers, Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            headers,
+            json_body(r#"{"role": "user", "content": "hi"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -663,11 +944,170 @@ mod tests {
         let dir = temp_dir("no-key");
         let (agent, _seen) = agent("ok", &dir);
         let state = state(agent, "", "test-model");
-        let request = body(r#"{"role": "user", "content": "hi"}"#);
-
-        let response = chat_completions(State(state), HeaderMap::new(), Json(request)).await;
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(r#"{"role": "user", "content": "hi"}"#),
+        )
+        .await;
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_base64_image_is_written_to_disk_and_named_in_the_prompt() {
+        let dir = temp_dir("base64");
+        let (agent, seen) = agent("ok", &dir);
+        let mut state = state(agent, "", "test-model");
+        state.media_dir = dir.join("media");
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(
+                r#"{"role": "user", "content": [
+                    {"type": "text", "text": "what is this?"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
+                ]}"#,
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = seen.seen.lock().unwrap();
+        let prompt = requests[0]
+            .messages
+            .iter()
+            .map(|m| m.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(prompt.contains("what is this?"), "{prompt}");
+        // The agent's tools can read a file, but it cannot guess one exists.
+        assert!(prompt.contains("[image: "), "{prompt}");
+        // And the file is really there.
+        let path = prompt
+            .split("[image: ")
+            .nth(1)
+            .expect("a breadcrumb")
+            .split(']')
+            .next()
+            .expect("a path")
+            .to_string();
+        assert!(std::path::Path::new(&path).exists(), "{path}");
+    }
+
+    #[tokio::test]
+    async fn a_remote_image_url_is_refused() {
+        // Fetching an image from the internet on the caller's behalf would
+        // turn this API into an SSRF proxy with no guard at all.
+        let dir = temp_dir("remote-image");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "", "test-model");
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            json_body(
+                r#"{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "http://example.com/x.png"}}
+                ]}"#,
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_multipart_upload_is_written_to_disk_and_named_in_the_prompt() {
+        let dir = temp_dir("multipart");
+        let (agent, seen) = agent("ok", &dir);
+        let mut state = state(agent, "", "test-model");
+        state.media_dir = dir.join("media");
+
+        let boundary = "nb-boundary";
+        let payload = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"message\"\r\n\r\n\
+             describe this\r\n\
+             --{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"notes.txt\"\r\n\
+             Content-Type: text/plain\r\n\r\n\
+             hello\r\n\
+             --{boundary}--\r\n"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}")
+                .parse()
+                .expect("header value"),
+        );
+
+        let response = chat_completions(State(state), headers, Bytes::from(payload)).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = seen.seen.lock().unwrap();
+        let prompt = requests[0]
+            .messages
+            .iter()
+            .map(|m| m.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(prompt.contains("describe this"), "{prompt}");
+        assert!(prompt.contains("[image: "), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_multipart_upload_with_no_message_gets_a_default_prompt() {
+        // The file is the whole request; the agent still needs to be told
+        // there is something to look at.
+        let dir = temp_dir("multipart-no-message");
+        let (agent, seen) = agent("ok", &dir);
+        let mut state = state(agent, "", "test-model");
+        state.media_dir = dir.join("media");
+
+        let boundary = "nb-boundary";
+        let payload = format!(
+            "--{boundary}\r\n\
+             Content-Disposition: form-data; name=\"files\"; filename=\"notes.txt\"\r\n\
+             Content-Type: text/plain\r\n\r\n\
+             hello\r\n\
+             --{boundary}--\r\n"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}")
+                .parse()
+                .expect("header value"),
+        );
+
+        let response = chat_completions(State(state), headers, Bytes::from(payload)).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = seen.seen.lock().unwrap();
+        let prompt = requests[0]
+            .messages
+            .iter()
+            .map(|m| m.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(prompt.contains("uploaded file"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_body_that_is_not_json_is_refused() {
+        let dir = temp_dir("bad-json");
+        let (agent, _seen) = agent("ok", &dir);
+        let state = state(agent, "", "test-model");
+
+        let response = chat_completions(
+            State(state),
+            HeaderMap::new(),
+            Bytes::from_static(b"not json"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

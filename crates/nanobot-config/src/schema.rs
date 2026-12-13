@@ -383,10 +383,124 @@ impl McpServerConfig {
     }
 }
 
+/// The `tools.web` section.
+///
+/// The search settings name a provider and, optionally, a credential for it.
+/// The credential is never serialised: a config dump must not leak it, the
+/// same way `api.api_key` is not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebToolsConfig {
+    /// Whether the web tools are available to the agent.
+    #[serde(default = "yes")]
+    pub enable: bool,
+    /// Proxy URL for outgoing web requests. Empty means no proxy.
+    #[serde(default)]
+    pub proxy: String,
+    /// User agent sent with web requests.
+    #[serde(default)]
+    pub user_agent: String,
+    /// Search settings.
+    #[serde(default)]
+    pub search: WebSearchConfig,
+    /// Fetch settings.
+    #[serde(default)]
+    pub fetch: WebFetchConfig,
+}
+
+impl Default for WebToolsConfig {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            proxy: String::new(),
+            user_agent: String::new(),
+            search: WebSearchConfig::default(),
+            fetch: WebFetchConfig::default(),
+        }
+    }
+}
+
+/// The `tools.web.search` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchConfig {
+    /// Which provider to search with: `duckduckgo`, `brave`, `tavily`, or
+    /// `searxng`.
+    #[serde(default = "default_search_provider")]
+    pub provider: String,
+    /// Credential for providers that need one.
+    #[serde(default, alias = "api_key", skip_serializing)]
+    pub api_key: String,
+    /// Base URL for providers that take one, e.g. a SearXNG instance.
+    #[serde(default, alias = "base_url")]
+    pub base_url: String,
+    /// How many results to return.
+    #[serde(default = "default_search_results", alias = "max_results")]
+    pub max_results: usize,
+    /// Per-request timeout in seconds.
+    #[serde(default = "default_search_timeout", alias = "timeout")]
+    pub timeout: u64,
+}
+
+fn default_search_provider() -> String {
+    "duckduckgo".to_string()
+}
+
+fn default_search_results() -> usize {
+    5
+}
+
+fn default_search_timeout() -> u64 {
+    30
+}
+
+impl Default for WebSearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_search_provider(),
+            api_key: String::new(),
+            base_url: String::new(),
+            max_results: default_search_results(),
+            timeout: default_search_timeout(),
+        }
+    }
+}
+
+/// The `tools.web.fetch` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebFetchConfig {
+    /// Whether to use the Jina Reader service to extract the page.
+    ///
+    /// Off by default here, unlike upstream. Forwarding a URL to a third party
+    /// discloses it, and a user who asked the agent to read a page did not ask
+    /// for the page to be sent to somebody else. The local extractor works
+    /// without an account and without the disclosure.
+    #[serde(default, alias = "use_jina_reader")]
+    pub use_jina_reader: bool,
+    /// How many characters of extracted text to return.
+    #[serde(default = "default_fetch_max_chars", alias = "max_chars")]
+    pub max_chars: usize,
+}
+
+fn default_fetch_max_chars() -> usize {
+    50_000
+}
+
+impl Default for WebFetchConfig {
+    fn default() -> Self {
+        Self {
+            use_jina_reader: false,
+            max_chars: default_fetch_max_chars(),
+        }
+    }
+}
+
 /// The `tools` config section.
 ///
-/// Tool-specific subsections (`web`, `exec`, `file`, …) are not modelled yet;
-/// they are preserved in `extra` so a load/save round trip does not discard them.
+/// Tool-specific subsections (`exec`, `file`, `cliApps`, `my`,
+/// `imageGeneration`) are not modelled yet; they are preserved in `extra` so a
+/// load/save round trip does not discard them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolsConfig {
@@ -420,7 +534,10 @@ pub struct ToolsConfig {
     /// CIDR ranges exempted from SSRF blocking.
     #[serde(default, alias = "ssrf_whitelist")]
     pub ssrf_whitelist: Vec<String>,
-    /// Unmodelled keys, preserved verbatim. Includes `web`, `exec`, `file`,
+    /// Web search and fetch settings.
+    #[serde(default)]
+    pub web: WebToolsConfig,
+    /// Unmodelled keys, preserved verbatim. Includes `exec`, `file`,
     /// `cliApps`, `my`, and `imageGeneration`.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -439,6 +556,7 @@ impl Default for ToolsConfig {
             webui_allow_remote_package_install: false,
             mcp_servers: ConfigMap::new(),
             ssrf_whitelist: Vec::new(),
+            web: WebToolsConfig::default(),
             extra: Map::new(),
         }
     }
@@ -1702,15 +1820,43 @@ mod tests {
         let cfg = config_from(json!({
             "tools": {
                 "maxSessionMessagesPerMinute": 9,
-                "web": {"search": {"provider": "perplexity"}},
                 "exec": {"timeout": 30}
             }
         }));
         assert_eq!(cfg.tools.max_session_messages_per_minute, 9);
-        assert_eq!(cfg.tools.extra["web"]["search"]["provider"], "perplexity");
+        assert_eq!(cfg.tools.extra["exec"]["timeout"], 30);
 
         let back: Config = serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
         assert_eq!(back.tools.extra["exec"]["timeout"], 30);
+    }
+
+    #[test]
+    fn the_web_section_is_modelled_rather_than_preserved_verbatim() {
+        let cfg = config_from(json!({
+            "tools": {
+                "web": {
+                    "enable": false,
+                    "search": {"provider": "perplexity", "maxResults": 3},
+                    "fetch": {"maxChars": 1234}
+                }
+            }
+        }));
+        assert!(!cfg.tools.web.enable);
+        assert_eq!(cfg.tools.web.search.provider, "perplexity");
+        assert_eq!(cfg.tools.web.search.max_results, 3);
+        assert_eq!(cfg.tools.web.fetch.max_chars, 1234);
+        // It is a typed field now, so it is not also sitting in the catch-all.
+        assert!(!cfg.tools.extra.contains_key("web"));
+    }
+
+    #[test]
+    fn the_web_search_credential_is_never_serialised() {
+        // A config dump must not leak a search credential, the same way
+        // `api.api_key` is not written.
+        let mut cfg = Config::default();
+        cfg.tools.web.search.api_key = "not-a-real-key".to_string();
+        let dumped = serde_json::to_string(&cfg).expect("serialise");
+        assert!(!dumped.contains("not-a-real-key"), "{dumped}");
     }
 
     #[test]

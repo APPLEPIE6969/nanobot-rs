@@ -16,36 +16,71 @@ use std::path::{Component, Path, PathBuf};
 /// with a provider-side context error that says nothing about which tool did it.
 pub const MAX_READ_BYTES: usize = 64 * 1024;
 
-/// Resolves a model-supplied path inside a workspace.
+/// Resolves a model-supplied path.
+///
+/// With the workspace restriction on, the path must land inside the workspace
+/// or inside one of the extra roots — the media directory, where an uploaded
+/// file lives. The path is resolved *through the filesystem* first, so a
+/// symlink inside the workspace that points outside it is refused rather
+/// than followed.
+///
+/// With the restriction off, a relative path resolves against the workspace
+/// and an absolute path is taken as written. That is upstream's default —
+/// `tools.restrictToWorkspace` is false — and it is the difference between a
+/// setting that does something and a setting that is silently ignored. The
+/// two modes were not the same before: the old code was always restricted, so
+/// the setting had no effect in either direction.
 ///
 /// Returns an error rather than silently clamping: a request that escapes the
-/// workspace is either a confused model or something that should be refused, and
-/// quietly rewriting the path hides both.
-///
-/// Absolute paths and `..` are rejected rather than resolved, so `C:\` and
-/// `..\..\Windows` cannot be smuggled through.
-pub fn resolve_in(root: &Path, requested: &str) -> Result<PathBuf, String> {
+/// workspace is either a confused model or something that should be refused,
+/// and quietly rewriting the path hides both.
+pub fn resolve_in(
+    root: &Path,
+    requested: &str,
+    restrict: bool,
+    extra_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    if restrict {
+        let allowed_root = Some(root);
+        return nanobot_security::resolve_allowed_path(
+            requested,
+            Some(root),
+            allowed_root,
+            extra_roots,
+            &[],
+        )
+        .map_err(|err| err.message);
+    }
     let candidate = Path::new(requested);
     if candidate.is_absolute() {
-        return Err(format!(
-            "path must be relative to the workspace: {requested}"
-        ));
+        return Ok(normalize(candidate));
     }
-    let mut out = root.to_path_buf();
-    for component in candidate.components() {
+    Ok(normalize(&root.join(candidate)))
+}
+
+/// Removes `.` and `..` from a path without touching the filesystem.
+///
+/// Lexical rather than canonical, so a path that does not exist yet resolves
+/// the same way as one that does.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
         match component {
-            Component::Normal(part) => out.push(part),
+            Component::ParentDir => {
+                out.pop();
+            }
             Component::CurDir => {}
-            Component::ParentDir => return Err(format!("path escapes the workspace: {requested}")),
-            _ => return Err(format!("unsupported path component in {requested}")),
+            other => out.push(other.as_os_str()),
         }
     }
-    Ok(out)
+    out
 }
 
 /// Reads a UTF-8 file.
 struct ReadFile {
     root: PathBuf,
+    restrict: bool,
+    extra_roots: Vec<PathBuf>,
 }
 
 #[async_trait]
@@ -55,8 +90,9 @@ impl Tool for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Read a UTF-8 text file from the workspace. Returns the file's contents. \
-         Paths are relative to the workspace root."
+        "Read a UTF-8 text file by path. A relative path resolves against the \
+         workspace; an absolute path is accepted when it is inside an allowed \
+         root. Returns the file's contents."
     }
 
     fn parameters(&self) -> &Map<String, Value> {
@@ -67,7 +103,7 @@ impl Tool for ReadFile {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Workspace-relative path to the file."
+                        "description": "Path to the file. Relative to the workspace, or absolute inside an allowed root."
                     }
                 },
                 "required": ["path"],
@@ -85,7 +121,7 @@ impl Tool for ReadFile {
         let Some(requested) = args.get("path").and_then(Value::as_str) else {
             return ToolResult::err("read_file requires a 'path' argument");
         };
-        let path = match resolve_in(&self.root, requested) {
+        let path = match resolve_in(&self.root, requested, self.restrict, &self.extra_roots) {
             Ok(path) => path,
             Err(message) => return ToolResult::err(message),
         };
@@ -113,6 +149,8 @@ impl Tool for ReadFile {
 /// Lists a directory's entries.
 struct ListDir {
     root: PathBuf,
+    restrict: bool,
+    extra_roots: Vec<PathBuf>,
 }
 
 #[async_trait]
@@ -122,7 +160,9 @@ impl Tool for ListDir {
     }
 
     fn description(&self) -> &str {
-        "List the files and directories at a workspace-relative path."
+        "List the files and directories at a path. A relative path resolves \
+         against the workspace; an absolute path is accepted when it is inside \
+         an allowed root."
     }
 
     fn parameters(&self) -> &Map<String, Value> {
@@ -133,7 +173,7 @@ impl Tool for ListDir {
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "Workspace-relative directory path. Defaults to the workspace root."
+                        "description": "Directory path. Relative to the workspace, or absolute inside an allowed root. Defaults to the workspace root."
                     }
                 },
                 "additionalProperties": false
@@ -152,7 +192,7 @@ impl Tool for ListDir {
             .and_then(Value::as_str)
             .unwrap_or(".")
             .to_string();
-        let path = match resolve_in(&self.root, &requested) {
+        let path = match resolve_in(&self.root, &requested, self.restrict, &self.extra_roots) {
             Ok(path) => path,
             Err(message) => return ToolResult::err(message),
         };
@@ -177,11 +217,26 @@ impl Tool for ListDir {
 }
 
 /// Builds the read-only filesystem tools rooted at `root`.
-pub fn read_only_tools(root: impl Into<PathBuf>) -> Vec<std::sync::Arc<dyn Tool>> {
+///
+/// `restrict` is the workspace restriction: with it on, every path must stay
+/// inside the workspace.
+pub fn read_only_tools(
+    root: impl Into<PathBuf>,
+    restrict: bool,
+    extra_roots: Vec<PathBuf>,
+) -> Vec<std::sync::Arc<dyn Tool>> {
     let root = root.into();
     vec![
-        std::sync::Arc::new(ReadFile { root: root.clone() }),
-        std::sync::Arc::new(ListDir { root }),
+        std::sync::Arc::new(ReadFile {
+            root: root.clone(),
+            restrict,
+            extra_roots: extra_roots.clone(),
+        }),
+        std::sync::Arc::new(ListDir {
+            root,
+            restrict,
+            extra_roots,
+        }),
     ]
 }
 
@@ -192,6 +247,11 @@ mod tests {
     /// A fresh directory per call: these tests run in parallel and would
     /// otherwise read each other's files.
     fn tools() -> Vec<std::sync::Arc<dyn Tool>> {
+        restricted_tools()
+    }
+
+    /// The same, with the workspace restriction on.
+    fn restricted_tools() -> Vec<std::sync::Arc<dyn Tool>> {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("nb-fs-{}-{n}", std::process::id()));
@@ -199,7 +259,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "alpha\n").unwrap();
         std::fs::write(dir.join("b.txt"), "beta\n").unwrap();
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        read_only_tools(dir)
+        read_only_tools(dir, true, Vec::new())
     }
 
     fn by_name<'a>(
@@ -240,13 +300,23 @@ mod tests {
     async fn parent_traversal_is_refused() {
         // The workspace boundary is the whole point of `root`; a read that
         // escaped it would turn a file reader into a filesystem browser.
+        //
+        // A traversal that lands *inside* the workspace is not an escape and
+        // is allowed, which is what upstream does: the path is resolved and
+        // then checked for containment, not rejected because it contains a
+        // dot-dot.
         let t = tools();
-        for attempt in ["../a.txt", "../../Windows/win.ini", "sub/../a.txt"] {
+        for attempt in ["../a.txt", "../../Windows/win.ini"] {
             let result = by_name(&t, "read_file")
                 .execute(serde_json::json!({ "path": attempt }))
                 .await;
             assert!(result.is_error, "{attempt} should be refused");
         }
+        let inside = by_name(&t, "read_file")
+            .execute(serde_json::json!({ "path": "sub/../a.txt" }))
+            .await;
+        assert!(!inside.is_error, "{inside:?}");
+        assert!(inside.content.contains("alpha"), "{inside:?}");
     }
 
     #[tokio::test]
@@ -262,7 +332,16 @@ mod tests {
             .execute(serde_json::json!({ "path": absolute.to_string_lossy() }))
             .await;
         assert!(result.is_error, "{absolute:?} should be refused");
-        assert!(result.content.contains("relative"));
+        // Upstream's wording, and the note that stops a model from retrying
+        // with a shell command.
+        assert!(
+            result.content.contains("outside allowed directory"),
+            "{result:?}"
+        );
+        assert!(
+            result.content.contains("hard policy boundary"),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -272,16 +351,18 @@ mod tests {
         // matters is that it cannot escape either way, and that the check is
         // not a string match -- a rule that rejected any string containing a
         // colon or a backslash would refuse legitimate relative paths.
-        let root = std::path::Path::new("/tmp/workspace-root");
+        let root = std::env::temp_dir().join(format!("nb-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create");
         for foreign in ["C:\\Windows\\win.ini", "C:/Windows/win.ini"] {
-            let resolved = resolve_in(root, foreign);
+            let resolved = resolve_in(&root, foreign, true, &[]);
             if let Ok(path) = resolved {
                 assert!(
-                    path.starts_with(root),
+                    path.starts_with(&root),
                     "{foreign} escaped the workspace: {path:?}"
                 );
             }
         }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -350,7 +431,64 @@ mod tests {
         // test would pass there for the wrong reason.
         let root = std::path::Path::new("/tmp/workspace-root");
         let absolute = std::env::temp_dir().join("outside.txt");
-        let err = resolve_in(root, &absolute.to_string_lossy()).expect_err("must be refused");
-        assert!(err.contains("relative to the workspace"), "{err}");
+        let err =
+            resolve_in(root, &absolute.to_string_lossy(), true, &[]).expect_err("must be refused");
+        assert!(err.contains("outside allowed directory"), "{err}");
+    }
+
+    #[test]
+    fn an_absolute_path_is_allowed_when_the_workspace_is_not_restricted() {
+        // `tools.restrictToWorkspace` is false by default upstream, and the
+        // setting has to actually do something in both directions. When the
+        // restriction is off, an absolute path is taken as written.
+        let root = std::path::Path::new("/tmp/workspace-root");
+        let absolute = std::env::temp_dir().join("outside.txt");
+        let resolved =
+            resolve_in(root, &absolute.to_string_lossy(), false, &[]).expect("must be allowed");
+        assert_eq!(resolved, absolute);
+    }
+
+    #[test]
+    fn a_parent_path_is_refused_when_the_workspace_is_restricted() {
+        let root = std::path::Path::new("/tmp/workspace-root");
+        let err = resolve_in(root, "../outside.txt", true, &[]).expect_err("must be refused");
+        assert!(err.contains("outside allowed directory"), "{err}");
+    }
+
+    #[test]
+    fn a_parent_path_that_lands_inside_the_workspace_is_allowed() {
+        // The path is resolved and then checked for containment, not rejected
+        // because it contains a dot-dot. Upstream does the same.
+        let root = std::path::Path::new("/tmp/workspace-root");
+        let resolved = resolve_in(root, "sub/../notes.txt", true, &[]).expect("must be allowed");
+        assert!(resolved.ends_with("notes.txt"), "{resolved:?}");
+    }
+
+    #[test]
+    fn a_file_in_an_extra_root_is_readable() {
+        // The media directory is where an uploaded file lands. Without this the
+        // file exists on disk and no tool can open it.
+        let root = std::env::temp_dir().join(format!("nb-extra-{}", std::process::id()));
+        let extra = root.join("media");
+        std::fs::create_dir_all(&extra).expect("create");
+        let file = extra.join("upload.txt");
+        std::fs::write(&file, "uploaded").expect("write");
+        let _ = std::fs::remove_dir_all(&root);
+
+        let resolved = resolve_in(
+            &root,
+            &file.to_string_lossy(),
+            true,
+            std::slice::from_ref(&extra),
+        )
+        .expect("must be allowed");
+        assert!(resolved.ends_with("upload.txt"), "{resolved:?}");
+    }
+
+    #[test]
+    fn a_parent_path_is_resolved_when_the_workspace_is_not_restricted() {
+        let root = std::path::Path::new("/tmp/workspace-root");
+        let resolved = resolve_in(root, "../outside.txt", false, &[]).expect("must be allowed");
+        assert_eq!(resolved, std::path::Path::new("/tmp/outside.txt"));
     }
 }
