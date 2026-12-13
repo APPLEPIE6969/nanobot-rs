@@ -16,6 +16,19 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Test the search providers too, and let the endpoint be moved
+
+`tools.web.search.baseUrl` now overrides the endpoint for every provider, not
+just SearXNG. That is useful on its own — a compatible gateway, a proxy — and
+it is what makes the providers testable: Brave, Tavily, Wikipedia and SearXNG
+now run against a local HTTP server and their responses are parsed and
+formatted.
+
+The web tools' coverage went from 28% to over 60%, and the remaining gap is
+the DuckDuckGo scrape, which needs the real service.
+
+fmt, clippy -D warnings, build clean; 997 tests pass.
+
 ## 13-12-2026 - Test the web tools against a real socket, and fix the peer check
 
 The web tools were the one part of the new code with almost no coverage —

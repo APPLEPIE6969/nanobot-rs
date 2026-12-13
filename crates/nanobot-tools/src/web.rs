@@ -496,6 +496,20 @@ impl WebSearch {
         Ok(results.into_iter().take(count).collect())
     }
 
+    /// The endpoint to search, for the providers whose endpoint can be moved.
+    ///
+    /// SearXNG needs this — it is an instance the user runs. For the hosted
+    /// providers it overrides the default endpoint, which is useful for a
+    /// compatible gateway or a proxy.
+    fn endpoint(&self, default: &str) -> String {
+        let configured = self.config.base_url.trim();
+        if configured.is_empty() {
+            default.to_string()
+        } else {
+            configured.trim_end_matches('/').to_string()
+        }
+    }
+
     /// Searches Brave's search API.
     async fn search_brave(&self, query: &str, count: usize) -> Result<Vec<SearchResult>, String> {
         if self.config.api_key.trim().is_empty() {
@@ -503,7 +517,7 @@ impl WebSearch {
         }
         let target = self
             .policy
-            .resolve_url_target("https://api.search.brave.com/res/v1/web/search")
+            .resolve_url_target(&self.endpoint("https://api.search.brave.com/res/v1/web/search"))
             .await
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
@@ -561,7 +575,7 @@ impl WebSearch {
         }
         let target = self
             .policy
-            .resolve_url_target("https://api.tavily.com/search")
+            .resolve_url_target(&self.endpoint("https://api.tavily.com/search"))
             .await
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
@@ -624,11 +638,12 @@ impl WebSearch {
         query: &str,
         count: usize,
     ) -> Result<Vec<SearchResult>, String> {
-        let endpoint =
-            "https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&origin=*";
+        let endpoint = self.endpoint("https://en.wikipedia.org/w/api.php");
         let target = self
             .policy
-            .resolve_url_target(endpoint)
+            .resolve_url_target(&format!(
+                "{endpoint}?action=query&list=search&format=json&origin=*"
+            ))
             .await
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
@@ -1139,6 +1154,113 @@ mod tests {
 
         assert!(result.is_error);
         assert!(result.content.contains("altavista"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn the_brave_provider_returns_its_results() {
+        let fake = FakeWeb::start(vec![(
+            "/brave",
+            "200",
+            "",
+            r#"{"web":{"results":[{"title":"A title","url":"http://a.test","description":"A snippet"}]}}"#,
+        )]);
+        let tool = WebSearch::new(
+            local_policy(),
+            WebSearchConfig {
+                provider: "brave".to_string(),
+                api_key: "not-a-real-key".to_string(),
+                base_url: fake.url("/brave"),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x", "count": 3 })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("A title"), "{}", result.content);
+        assert!(
+            result.content.contains("http://a.test"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("A snippet"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn the_tavily_provider_returns_its_results() {
+        let fake = FakeWeb::start(vec![(
+            "/tavily",
+            "200",
+            "",
+            r#"{"results":[{"title":"T title","url":"http://t.test","content":"T snippet"}]}"#,
+        )]);
+        let tool = WebSearch::new(
+            local_policy(),
+            WebSearchConfig {
+                provider: "tavily".to_string(),
+                api_key: "not-a-real-key".to_string(),
+                base_url: fake.url("/tavily"),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x" })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("T title"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn the_wikipedia_provider_returns_its_results() {
+        let fake = FakeWeb::start(vec![(
+            "/wiki",
+            "200",
+            "",
+            r#"{"query":{"search":[{"title":"W title","snippet":"W <b>snippet</b>"}]}}"#,
+        )]);
+        let tool = WebSearch::new(
+            local_policy(),
+            WebSearchConfig {
+                provider: "wikipedia".to_string(),
+                base_url: fake.url("/wiki"),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x" })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("W title"), "{}", result.content);
+        // The snippet carries highlight markup, which is stripped.
+        assert!(result.content.contains("W snippet"), "{}", result.content);
+        assert!(!result.content.contains("<b>"), "{}", result.content);
+    }
+
+    #[tokio::test]
+    async fn the_searxng_provider_returns_its_results() {
+        let fake = FakeWeb::start(vec![(
+            "/search",
+            "200",
+            "",
+            r#"{"results":[{"title":"S title","url":"http://s.test","content":"S snippet"}]}"#,
+        )]);
+        let tool = WebSearch::new(
+            local_policy(),
+            WebSearchConfig {
+                provider: "searxng".to_string(),
+                base_url: fake.base_url.clone(),
+                ..Default::default()
+            },
+            String::new(),
+        );
+
+        let result = tool.execute(json!({ "query": "x" })).await;
+
+        assert!(!result.is_error, "{}", result.content);
+        assert!(result.content.contains("S title"), "{}", result.content);
     }
 
     #[tokio::test]

@@ -114,7 +114,8 @@ Windows), or from `-c <path>`.
 - **`tools.web.search.provider`** — `duckduckgo` (no key, but search engines
   answer with anti-bot challenges), `wikipedia` (no key, reliable),
   `brave`, `tavily` (both need `tools.web.search.apiKey`), or `searxng`
-  (needs `tools.web.search.baseUrl`).
+  (needs `tools.web.search.baseUrl`). `baseUrl` overrides the endpoint for
+  every provider, so a compatible gateway or a proxy works too.
 - **`service.name`** — the Windows service name, remembered so
   `nanobot service start` addresses the same service without a flag.
 
