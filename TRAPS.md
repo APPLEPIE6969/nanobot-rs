@@ -98,6 +98,22 @@ model that believes the refusal is temporary will try a shell command next,
 and the shell has its own rules, and the boundary is now a suggestion rather
 than a boundary.
 
+### A test server that does not read the request body breaks the client
+
+The fake HTTP server for the web-tool tests read the request headers and
+answered. The Tavily provider POSTs a JSON query, so those bytes were still in
+the socket when the server wrote its response and closed — and reqwest reported
+"error decoding response body".
+
+The failure looked like a client bug and was a server bug. A server that
+answers without consuming the request closes the connection under the client's
+feet, and the client blames its own decoder.
+
+The same bug had two shapes: it only showed on Windows, because that is where
+the request body was large enough to arrive after the headers had been read;
+and it only showed for the POSTing provider, because the GETting ones had no
+body to leave behind.
+
 ### The second check has to have the same exemptions as the first
 
 The SSRF guard checks the hostname's resolved addresses before the request, and

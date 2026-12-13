@@ -285,23 +285,14 @@ impl ErrorBody {
 }
 
 /// Builds a completion id in OpenAI's shape.
-pub fn completion_id() -> String {
-    format!("chatcmpl-{}", uuid_like())
-}
-
-/// A short random-looking suffix.
 ///
-/// Not cryptographic: it only has to be unique enough that two concurrent
-/// requests are not confused for each other in a client's log.
-fn uuid_like() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id() as u128;
-    let mixed = nanos ^ (pid << 64);
-    format!("{mixed:032x}")
+/// The id has to be unique for two requests that arrive at the same moment.
+/// It used to be built from the clock and the process id, and two calls in the
+/// same clock tick produced the same value — on macOS, whose clock resolution
+/// is coarse enough for that to happen in a test that asks for two ids in a
+/// row. A random UUID is unique by construction.
+pub fn completion_id() -> String {
+    format!("chatcmpl-{}", uuid::Uuid::new_v4().simple())
 }
 
 #[cfg(test)]

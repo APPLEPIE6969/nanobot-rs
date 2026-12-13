@@ -987,11 +987,17 @@ mod tests {
         }
     }
 
-    /// Reads the request, so the server can route on the path.
+    /// Reads the whole request, so the server can route on the path.
     ///
     /// Blocking with a timeout, and read until the headers end: a single
     /// `read` on a socket that has not been scheduled yet returns nothing, and
     /// the server would answer an empty request.
+    ///
+    /// The body has to be consumed too. A provider that POSTs a JSON query
+    /// leaves those bytes in the socket, and a server that answers without
+    /// reading them closes the connection under the client's feet — which
+    /// shows up as "error decoding response body" rather than as anything
+    /// about the server.
     fn read_request(stream: &mut std::net::TcpStream) -> Option<String> {
         stream.set_nonblocking(false).ok()?;
         stream
@@ -1007,6 +1013,21 @@ mod tests {
             if raw.len() >= 4 && &raw[raw.len() - 4..] == b"\r\n\r\n" {
                 break;
             }
+        }
+        let head = String::from_utf8_lossy(&raw).to_string();
+        let length: usize = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        if length > 0 {
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).ok()?;
+            raw.extend_from_slice(&body);
         }
         Some(String::from_utf8_lossy(&raw).to_string())
     }

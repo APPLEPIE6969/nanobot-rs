@@ -16,6 +16,27 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Fix two failures the CI matrix found
+
+**Two completion ids in a row were the same on macOS.** The id was built from
+the clock and the process id, and two calls in the same clock tick produced the
+same value — macOS's clock is coarse enough for a test that asks for two ids
+in a row to hit the same tick. It is a random UUID now, which is unique by
+construction.
+
+**The fake HTTP server did not read the request body.** The Tavily provider
+POSTs a JSON query, so those bytes were still in the socket when the server
+wrote its response and closed — and reqwest reported "error decoding response
+body". The failure looked like a client bug and was a server bug: a server that
+answers without consuming the request closes the connection under the client's
+feet, and the client blames its own decoder.
+
+It only showed on Windows, where the request body was large enough to arrive
+after the headers had been read, and only for the POSTing provider, because
+the GETting ones had no body to leave behind.
+
+fmt, clippy -D warnings, build clean; 997 tests pass.
+
 ## 13-12-2026 - Test the search providers too, and let the endpoint be moved
 
 `tools.web.search.baseUrl` now overrides the endpoint for every provider, not
