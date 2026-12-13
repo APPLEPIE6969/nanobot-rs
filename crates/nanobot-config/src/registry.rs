@@ -578,6 +578,122 @@ pub fn find_by_name(name: &str) -> Option<&'static ProviderSpec> {
     PROVIDERS.iter().find(|spec| normalize(spec.name) == needle)
 }
 
+/// The environment variable each provider's key is expected in.
+///
+/// Separate from [`PROVIDERS`] because it is only needed where a key is
+/// *asked for*: onboarding, and the error message when one is missing. A
+/// provider with no entry here is configured with `apiBase` instead — the
+/// local ones — or through OAuth.
+const ENV_VARS: &[(&str, &str)] = &[
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("openai", "OPENAI_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("azure_openai", "AZURE_OPENAI_API_KEY"),
+    ("deepseek", "DEEPSEEK_API_KEY"),
+    ("gemini", "GEMINI_API_KEY"),
+    ("moonshot", "MOONSHOT_API_KEY"),
+    ("kimi_coding", "KIMI_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("minimax", "MINIMAX_API_KEY"),
+    ("minimax_anthropic", "MINIMAX_API_KEY"),
+    ("zhipu", "ZHIPU_API_KEY"),
+    ("dashscope", "DASHSCOPE_API_KEY"),
+    ("modelscope", "MODELSCOPE_API_KEY"),
+    ("qianfan", "QIANFAN_API_KEY"),
+    ("nvidia", "NVIDIA_API_KEY"),
+    ("huggingface", "HF_TOKEN"),
+    ("siliconflow", "SILICONFLOW_API_KEY"),
+    ("volcengine", "VOLCENGINE_API_KEY"),
+    ("volcengine_coding_plan", "VOLCENGINE_API_KEY"),
+    ("byteplus", "BYTEPLUS_API_KEY"),
+    ("byteplus_coding_plan", "BYTEPLUS_API_KEY"),
+    ("novita", "NOVITA_API_KEY"),
+    ("edenai", "EDENAI_API_KEY"),
+    ("aihubmix", "AIHUBMIX_API_KEY"),
+    ("orcarouter", "ORCAROUTER_API_KEY"),
+    ("skywork", "SKYWORK_API_KEY"),
+    ("stepfun", "STEPFUN_API_KEY"),
+    ("xiaomi_mimo", "XIAOMI_MIMO_API_KEY"),
+    ("longcat", "LONGCAT_API_KEY"),
+    ("ant_ling", "ANT_LING_API_KEY"),
+    ("opencode_zen", "OPENCODE_API_KEY"),
+    ("opencode_go", "OPENCODE_API_KEY"),
+];
+
+/// The environment variable a provider's key is expected in.
+///
+/// `None` for the providers that authenticate some other way: the local ones
+/// use `apiBase`, the OAuth ones use a login flow, and `custom` is whatever
+/// the user says it is.
+pub fn env_var_for(name: &str) -> Option<&'static str> {
+    let needle = normalize(name);
+    ENV_VARS
+        .iter()
+        .find(|(provider, _)| normalize(provider) == needle)
+        .map(|(_, variable)| *variable)
+}
+
+/// The model a provider is used with when the user has not chosen one.
+///
+/// Deliberately a model each provider is known to serve, rather than the
+/// newest one: a default that the provider has retired is a default that
+/// fails on the first turn.
+const DEFAULT_MODELS: &[(&str, &str)] = &[
+    ("anthropic", "anthropic/claude-opus-4-5"),
+    ("openai", "openai/gpt-4o"),
+    ("openrouter", "openrouter/anthropic/claude-sonnet-4"),
+    ("azure_openai", "azure_openai/gpt-4o"),
+    ("deepseek", "deepseek/deepseek-chat"),
+    ("gemini", "gemini/gemini-2.0-flash"),
+    ("moonshot", "moonshot/moonshot-v1-8k"),
+    ("kimi_coding", "kimi_coding/kimi-k2"),
+    ("groq", "groq/llama-3.3-70b-versatile"),
+    ("mistral", "mistral/mistral-large-latest"),
+    ("minimax", "minimax/minimax-m2"),
+    ("minimax_anthropic", "minimax_anthropic/minimax-m2"),
+    ("zhipu", "zhipu/glm-4.6"),
+    ("dashscope", "dashscope/qwen-max"),
+    ("modelscope", "modelscope/qwen-max"),
+    ("qianfan", "qianfan/ernie-4.5-turbo-128k"),
+    ("nvidia", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
+    (
+        "huggingface",
+        "huggingface/meta-llama/Llama-3.3-70B-Instruct",
+    ),
+    ("siliconflow", "siliconflow/deepseek-ai/DeepSeek-V3"),
+    ("volcengine", "volcengine/doubao-seed-1-6"),
+    (
+        "volcengine_coding_plan",
+        "volcengine_coding_plan/doubao-seed-1-6",
+    ),
+    ("byteplus", "byteplus/doubao-seed-1-6"),
+    (
+        "byteplus_coding_plan",
+        "byteplus_coding_plan/doubao-seed-1-6",
+    ),
+    ("novita", "novita/deepseek/deepseek-v3-0324"),
+    ("edenai", "edenai/openai/gpt-4o"),
+    ("aihubmix", "aihubmix/openai/gpt-4o"),
+    ("orcarouter", "orcarouter/openai/gpt-4o"),
+    ("skywork", "skywork/skywork-llama-3-70b"),
+    ("stepfun", "stepfun/step-3-32b"),
+    ("xiaomi_mimo", "xiaomi_mimo/mimo-v2-flash"),
+    ("longcat", "longcat/longcat-flash-chat"),
+    ("ant_ling", "ant_ling/glm-4.5"),
+    ("opencode_zen", "opencode_zen/grok-code"),
+    ("opencode_go", "opencode_go/grok-code"),
+];
+
+/// The model a provider is used with when the user has not chosen one.
+pub fn default_model_for(name: &str) -> Option<&'static str> {
+    let needle = normalize(name);
+    DEFAULT_MODELS
+        .iter()
+        .find(|(provider, _)| normalize(provider) == needle)
+        .map(|(_, model)| *model)
+}
+
 /// Finds the first spec whose keywords appear in `model`.
 ///
 /// Used by diagnostics and tests; the real routing path needs the configured-key

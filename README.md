@@ -68,6 +68,17 @@ TELEGRAM_BOT_TOKEN=...
 TELEGRAM_ACCOUNT_ID=...      # allow-list; the bot ignores everyone else
 ```
 
+Then let it set itself up:
+
+```bash
+nanobot onboard
+```
+
+That writes the config, creates the workspace, and tells you what is still
+missing. It **never handles a key** — the config gets a `${VAR}` reference and
+the key stays in your environment. `nanobot onboard --wizard` asks which
+provider and model to use if you want to choose.
+
 Credentials are referenced from `config.json` as `${VAR}` and are never written
 there. An unset or unresolvable reference is **rejected rather than sent to a
 provider as a literal credential**, so a typo fails loudly instead of returning an

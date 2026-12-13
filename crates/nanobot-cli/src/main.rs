@@ -11,6 +11,7 @@
 
 mod agent;
 mod gateway_cmd;
+mod onboard_cmd;
 mod serve_cmd;
 mod service;
 mod service_cmd;
@@ -69,6 +70,16 @@ enum Command {
 
     /// Serve an OpenAI-compatible API. Headless: needs no TTY.
     Serve,
+
+    /// Set up this machine: write the config, create the workspace, and say
+    /// what is still missing.
+    Onboard {
+        /// Ask which provider and model to use.
+        ///
+        /// Without this, onboarding reads the environment and infers both.
+        #[arg(long)]
+        wizard: bool,
+    },
 
     /// Manage the Windows service registration. Windows only.
     Service {
@@ -192,6 +203,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Status => cmd_status(&cli),
         Command::Gateway => gateway_cmd::run(&cli).await,
         Command::Serve => serve_cmd::run(&cli).await,
+        Command::Onboard { wizard } => {
+            let outcome = onboard_cmd::run(&cli, wizard)?;
+            onboard_cmd::report(&outcome);
+            Ok(())
+        }
         Command::Service { command, args } => {
             service_cmd::run(cli.config.as_deref(), &args, &command)
         }

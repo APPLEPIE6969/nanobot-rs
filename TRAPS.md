@@ -250,6 +250,37 @@ must not become a silent whole-file replacement.
 
 ## Config
 
+### A setup routine that overwrites the config takes the credentials with it
+
+`nanobot onboard` writes the config, so the first thing it has to get right is
+*not* writing it. The config's serializer redacts on purpose — `api.api_key` is
+`skip_serializing`, the provider map drops its secrets — so a full rewrite
+through the parsed form would erase every credential the user had.
+
+The fix is to edit the file's *raw JSON* and merge the new fields into it,
+recursively: setting one provider does not delete the others, and a provider
+that already holds a key keeps it rather than being given a reference to a
+variable that may not be set.
+
+Generalisable: a command that writes configuration is a command that can
+destroy configuration. The merge has to be tested against a config that
+already holds something the command does not know about.
+
+### The key's source has to be read before the thing that writes it
+
+Onboarding reported "the key is already in the config; left as it was" about a
+config it had created thirty milliseconds earlier — because it read the source
+*after* the merge, and the merge had just written the reference onboarding
+itself writes.
+
+The report was not wrong about the config. It was wrong about the history: the
+user was told their key was already there, and it was not — onboarding put it
+there.
+
+Generalisable: when a command changes a thing and then reports on the thing,
+the report has to be based on the state *before* the change, or it describes
+the command's own output back to the user.
+
 ### An empty allow-list meant "everyone" because pairing did not exist
 
 The Telegram channel's allow-list was empty by default, and an empty list meant

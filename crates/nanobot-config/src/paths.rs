@@ -325,6 +325,81 @@ pub fn save_to_path(config: &Config, path: &Path) -> Result<(), ConfigError> {
     })
 }
 
+/// Merges a patch into the config file's raw JSON.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Parse`] when the file is not valid JSON, and
+/// [`ConfigError::Write`] when it cannot be written.
+pub fn merge_into(path: &Path, patch: &serde_json::Value) -> Result<(), ConfigError> {
+    let mut root = match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|err| ConfigError::Parse {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            })?
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::Value::Object(serde_json::Map::new())
+        }
+        Err(err) => {
+            return Err(ConfigError::Write {
+                path: path.display().to_string(),
+                message: err.to_string(),
+            });
+        }
+    };
+    merge_json(&mut root, patch);
+
+    let mut text = serde_json::to_string_pretty(&root).map_err(|err| ConfigError::Write {
+        path: path.display().to_string(),
+        message: err.to_string(),
+    })?;
+    text.push('\n');
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| ConfigError::Write {
+            path: parent.display().to_string(),
+            message: err.to_string(),
+        })?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|err| ConfigError::Write {
+        path: tmp.display().to_string(),
+        message: err.to_string(),
+    })?;
+    std::fs::rename(&tmp, path).map_err(|err| ConfigError::Write {
+        path: path.display().to_string(),
+        message: err.to_string(),
+    })
+}
+
+/// Merges `patch` into `base`, recursively for objects.
+///
+/// A scalar or an array in the patch replaces what was there. Two objects are
+/// merged key by key, so a patch that sets one provider does not delete the
+/// others.
+///
+/// # Panics
+///
+/// Never. The function is total; it only reports failure through the values it
+/// writes.
+fn merge_json(base: &mut serde_json::Value, patch: &serde_json::Value) {
+    match (base, patch) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(patch_map)) => {
+            for (key, value) in patch_map {
+                match base_map.get_mut(key) {
+                    Some(existing) => merge_json(existing, value),
+                    None => {
+                        base_map.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base_slot, patch_value) => *base_slot = patch_value.clone(),
+    }
+}
+
 /// Writes `service.name` into the config file, leaving every other byte alone.
 ///
 /// # Why not [`save_to_path`]

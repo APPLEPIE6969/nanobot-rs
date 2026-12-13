@@ -16,6 +16,44 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - `nanobot onboard`: a fresh machine works
+
+`nanobot onboard` writes the config, creates the workspace, and says what is
+still missing. `nanobot onboard --wizard` asks which provider and model to use.
+
+**It never handles a key.** The config gets `${NVIDIA_API_KEY}` — a reference —
+and the key stays in the environment. A setup routine that writes a credential
+to a file the user did not ask for is a setup routine that will eventually put
+one in a repository. If the key is not set, onboarding names the variable
+instead of asking for the value.
+
+**It is not interactive by default.** Upstream's wizard is a full-screen TUI
+with menus and arrow keys; this is a headless-first port, and a setup routine
+that needs a terminal full of widgets cannot run in a service installer or a CI
+job. The non-interactive path reads the environment and infers both the
+provider and the model.
+
+**It merges rather than overwrites.** A config the user already set up may
+hold a literal key or a provider this command has never heard of, and a full
+rewrite would take both away. The merge is recursive, so setting one provider
+does not delete the others — and a provider that already has a key keeps it
+rather than being given a reference to a variable that may not be set.
+
+The registry gained two tables: the environment variable each provider's key
+is expected in, and the model to use when the user has not chosen one. A test
+asserts that every provider with an environment variable also has a default
+model — it caught two that did not.
+
+Verified, on a scratch directory with a brand-new config:
+
+```
+nanobot onboard --config <new>   -> a config, a workspace, the provider and model
+nanobot agent -m "..."            -> ONBOARD-OK
+nanobot gateway                   -> starts, with the scratch instance's sessions
+```
+
+fmt, clippy -D warnings, build clean; 1008 tests pass.
+
 ## 13-12-2026 - Fix two failures the CI matrix found
 
 **Two completion ids in a row were the same on macOS.** The id was built from
