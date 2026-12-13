@@ -107,6 +107,9 @@ tempfile = "3"
 # runtime OS query; upstream nanobot uses Python's `platform.system()`.
 # `sysinfo` 0.37 has no such API, so `os_info` supplies it.
 os_info = "3.10"
+# Process identity, for the background gateway's state file. A pid on its own
+# is not an identity: the operating system reuses them.
+sysinfo = "0.32"
 # Runtime OS detection for the system prompt. `std::env::consts::OS` is a
 tokio-test = "0.4"
 

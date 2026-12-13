@@ -13,6 +13,7 @@ mod agent;
 mod gateway_cmd;
 mod info_cmd;
 mod onboard_cmd;
+mod process_cmd;
 mod serve_cmd;
 mod service;
 mod service_cmd;
@@ -68,7 +69,11 @@ enum Command {
     },
 
     /// Run the long-lived gateway. Headless: needs no TTY.
-    Gateway,
+    Gateway {
+        /// Start as a detached background process and return.
+        #[arg(long)]
+        background: bool,
+    },
 
     /// Serve an OpenAI-compatible API. Headless: needs no TTY.
     Serve,
@@ -110,6 +115,12 @@ enum Command {
         #[command(subcommand)]
         command: trigger_cmd::TriggerCommand,
     },
+
+    /// Stop the background gateway.
+    Stop,
+
+    /// Restart the background gateway.
+    Restart,
 }
 
 fn main() -> std::process::ExitCode {
@@ -222,7 +233,7 @@ fn load_dotenv_files() -> DotenvReport {
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Status => cmd_status(&cli),
-        Command::Gateway => gateway_cmd::run(&cli).await,
+        Command::Gateway { background } => gateway_cmd::run(&cli, background).await,
         Command::Serve => serve_cmd::run(&cli).await,
         Command::Onboard { wizard } => {
             let outcome = onboard_cmd::run(&cli, wizard)?;
@@ -239,7 +250,59 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Channels => info_cmd::channels(&cli),
         Command::Logs { lines } => info_cmd::logs(&cli, lines),
         Command::Trigger { ref command } => trigger_cmd::run(&cli, command),
+        Command::Stop => cmd_stop(&cli),
+        Command::Restart => cmd_restart(&cli),
     }
+}
+
+/// The paths the background gateway uses for this instance.
+fn process_paths(cli: &Cli) -> process_cmd::ProcessPaths {
+    let config_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(nanobot_config::paths::default_config_path);
+    process_cmd::ProcessPaths::in_data_dir(&nanobot_config::paths::runtime_data_dir(&config_path))
+}
+
+/// Stops the background gateway.
+fn cmd_stop(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let paths = process_paths(cli);
+    match process_cmd::stop(&paths) {
+        Ok(()) => {
+            println!("The gateway is stopped.");
+            Ok(())
+        }
+        Err(process_cmd::ProcessError::NotRunning) => {
+            println!("The gateway is not running.");
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Restarts the background gateway.
+fn cmd_restart(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let paths = process_paths(cli);
+    match process_cmd::stop(&paths) {
+        Ok(()) | Err(process_cmd::ProcessError::NotRunning) => {}
+        Err(err) => return Err(err.into()),
+    }
+    let (config, resolved, _, load_error) = load_runtime_config(cli);
+    if let Some(err) = load_error {
+        return Err(err.into());
+    }
+    let workspace = match &cli.workspace {
+        Some(explicit) => explicit.clone(),
+        None => nanobot_config::paths::workspace_path(&config),
+    };
+    let executable = std::env::current_exe()
+        .map_err(|err| format!("could not find this executable to restart the gateway: {err}"))?;
+    let state = process_cmd::start_background(&paths, &executable, &resolved, &workspace)?;
+    println!(
+        "The gateway restarted in the background (pid {}).",
+        state.pid
+    );
+    Ok(())
 }
 
 /// Runs one agent turn, or reports why it cannot run.

@@ -90,13 +90,14 @@ signal, slack, weixin, wecom, whatsapp, websocket (14 files).
 Feishu and websocket are the two largest. The channel reference is
 `open-vibe/nanobot-rs`, which already has 9 working implementations.
 
-## CLI: 10 of ~15
+## CLI: 12 of ~15
 
 Implemented: `agent`, `gateway`, `serve`, `service`, `onboard`, `status`,
-`sessions`, `channels`, `logs`, `trigger`.
+`sessions`, `channels`, `logs`, `trigger`, `stop`, `restart`, and
+`gateway --background`.
 
 Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
-`remote`, `restart`, `stop`, `--background`.
+`remote`.
 
 ## Not started at all
 

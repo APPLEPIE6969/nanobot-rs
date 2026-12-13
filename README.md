@@ -170,6 +170,9 @@ Windows), or from `-c <path>`.
 ```bash
 nanobot agent -m "what's in this directory?"   # one turn, prints the reply
 nanobot gateway                                # long-lived, listens on Telegram
+nanobot gateway --background                   # the same, detached
+nanobot stop                                   # stop the background gateway
+nanobot restart                                # restart the background gateway
 nanobot serve                                  # long-lived, OpenAI-compatible API
 nanobot status                                 # provider, model and channel state
 nanobot sessions                               # the conversations, most recent first
@@ -179,6 +182,11 @@ nanobot logs                                   # the tail of the log files
 
 The gateway is headless — no TTY, safe under a service manager — and stops on
 Ctrl-C after draining in-flight turns.
+
+`--background` starts it detached instead, and `nanobot stop` and
+`nanobot restart` manage it afterwards. The state file it writes records the
+process's start time as well as its pid, because the operating system reuses
+pids and a stale one would otherwise point at the wrong process.
 
 ### Triggers
 

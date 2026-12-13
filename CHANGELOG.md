@@ -184,6 +184,40 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 14-12-2026 - The background gateway: `--background`, `stop`, `restart`
+
+The gateway can now run as a detached process, and be stopped and restarted
+without finding its pid.
+
+**The state file records more than a pid.** A pid on its own is not an
+identity: the operating system reuses pids, and a gateway that was stopped an
+hour ago may have had its pid handed to something else. The state file
+records the pid, the executable and the process's *start time*, and a process
+is only stopped when all of it still agrees.
+
+**Stopping is a request, then a kill.** The gateway drains in-flight turns
+when it is asked to stop, and a reply that is half-sent is worse than a slow
+stop. The kill is the fallback, not the first move.
+
+**The start lock is a file, not a mutex.** Two `nanobot gateway --background`
+commands must not race to start two gateways, and the second would fight the
+first for the Telegram poll offset. The lock is created with `create_new`,
+which is atomic on every platform, and it records the pid that holds it — so
+a lock left behind by a crashed start is reclaimed rather than blocking the
+gateway forever.
+
+Verified live:
+
+```
+nanobot gateway --background   -> "started in the background (pid 32108)"
+nanobot gateway --background   -> "the gateway is already running (pid 32108)"
+nanobot stop                   -> "The gateway is stopped."
+nanobot stop                   -> "The gateway is not running."
+nanobot restart                -> "restarted in the background (pid 34260)"
+```
+
+fmt, clippy -D warnings, build clean; 1202 tests pass.
+
 ## 13-12-2026 - The shell tool, and the environment it does not get
 
 A new `exec` tool: the agent can run a shell command. Three decisions shape it.

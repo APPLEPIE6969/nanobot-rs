@@ -16,17 +16,24 @@ use std::sync::Arc;
 
 /// Starts the gateway and runs it until Ctrl-C.
 ///
+/// With `background`, the gateway is started as a detached child process and
+/// this returns immediately.
+///
 /// # Errors
 ///
 /// Returns a boxed error for configuration and provider-resolution failures.
 /// Both are startup problems, and both are clearer than exiting silently and
 /// leaving a service manager to report a process that died immediately.
-pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(cli: &Cli, background: bool) -> Result<(), Box<dyn std::error::Error>> {
     let config = load(cli)?;
     let config_path = cli
         .config
         .clone()
         .unwrap_or_else(paths::default_config_path);
+
+    if background {
+        return start_background(cli, &config, &config_path);
+    }
 
     let (_, provider) = nanobot_provider::resolve(&config, None)?;
     let model = config.agents.defaults.model.clone();
@@ -368,6 +375,31 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     gateway
         .run(agent, config.agents.defaults.unified_session)
         .await?;
+    Ok(())
+}
+
+/// Starts the gateway as a detached child process.
+///
+/// The child's output goes to the instance's log file, and a state file
+/// records what it is so that `nanobot stop` can find it again.
+fn start_background(
+    cli: &Cli,
+    config: &Config,
+    config_path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let paths =
+        crate::process_cmd::ProcessPaths::in_data_dir(&paths::runtime_data_dir(config_path));
+    let executable =
+        std::env::current_exe().map_err(|err| format!("could not find this executable: {err}"))?;
+    let workspace = match &cli.workspace {
+        Some(explicit) => explicit.clone(),
+        None => paths::workspace_path(config),
+    };
+    let state = crate::process_cmd::start_background(&paths, &executable, config_path, &workspace)?;
+    println!(
+        "The gateway started in the background (pid {}).\nLogs: {}",
+        state.pid, state.log_path
+    );
     Ok(())
 }
 

@@ -502,6 +502,21 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### A pid is not an identity
+
+The background gateway records its pid in a state file so that `nanobot stop`
+can find it again. The first version recorded the pid and nothing else.
+
+The operating system reuses pids. A gateway stopped an hour ago may have had
+its pid handed to something else entirely, and a `stop` that trusted the pid
+would kill that. The state file now records the pid, the executable and the
+process's *start time*, and a process is only stopped when all of it still
+agrees.
+
+Generalisable: anything that will later act on a process it did not create
+needs an identity, not a number. The start time is the part that does not
+change; the pid is the part that does.
+
 ### One channel hides a bug that a second channel exposes
 
 The outbound bus is a broadcast: every channel subscribes to it and sees
