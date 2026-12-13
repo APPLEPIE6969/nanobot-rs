@@ -84,6 +84,26 @@ base64 data URL of a text file       -> the agent read it and replied "WALRUS"
 a remote image URL                   -> HTTP 400, upstream's refusal message
 ```
 
+**And a timing test failed on a loaded Windows runner.** `two_sessions_run_concurrently`
+asserted that two 300 ms turns finished within a budget, and reported "they
+did not overlap" — which was false. They had overlapped; the machine had been
+slow. The test now measures the overlap itself: the provider records when each
+turn started and finished, and the assertion is that the second turn began
+before the first one ended. A duration bound is a proxy for concurrency, and
+proxies fail under load exactly when you want the test to be reliable.
+
+**The web tools' HTTP client is now shared and lazy.** A `reqwest::Client`
+carries its own copy of the TLS root store, and building one loads about six
+megabytes into the resident set. Two web tools, two clients, twelve megabytes,
+for a gateway that may never fetch anything. One client now, behind a
+`OnceLock`, built on the first request.
+
+Measured, release binary, gateway idle with one Telegram channel:
+
+```
+16.8 MB resident   (budget: under 40 MB)
+```
+
 fmt, clippy -D warnings, build clean; 949 tests pass.
 
 ## 13-12-2026 - Give the agent the web, and make the security policy real

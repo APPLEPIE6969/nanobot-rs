@@ -476,6 +476,13 @@ mod tests {
     struct Slow {
         delay_ms: u64,
         turns: Mutex<Vec<(String, u64)>>,
+        /// When each turn started and finished.
+        ///
+        /// Recorded so overlap can be observed directly. Measuring the total
+        /// wall-clock time instead makes the test a race against the machine's
+        /// load: on a busy CI runner two turns that *did* overlap can take
+        /// longer than two turns that did not.
+        spans: Mutex<Vec<(std::time::Instant, std::time::Instant)>>,
     }
 
     #[async_trait]
@@ -500,11 +507,14 @@ mod tests {
                 .map(|m| m.text())
                 .collect::<Vec<_>>()
                 .join(" | ");
+            let started = std::time::Instant::now();
             tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
+            let finished = std::time::Instant::now();
             self.turns
                 .lock()
                 .unwrap()
                 .push((transcript.clone(), self.delay_ms));
+            self.spans.lock().unwrap().push((started, finished));
             Ok(Completion {
                 text: format!("re: {transcript}"),
                 reasoning: String::new(),
@@ -546,6 +556,7 @@ mod tests {
         let provider = Arc::new(Slow {
             delay_ms,
             turns: Mutex::new(Vec::new()),
+            spans: Mutex::new(Vec::new()),
         });
         let held = provider.clone();
         let agent = AgentLoop::new(
@@ -861,29 +872,37 @@ mod tests {
         // One task for every turn would let a slow chat stall every other chat,
         // which reads to a user as being down.
         let tmp = temp();
-        let (agent, _) = agent(&tmp.0, 300);
+        let (agent, slow) = agent(&tmp.0, 300);
         let gateway = Gateway::new(MessageBus::with_limits(16, 600));
         let sink = gateway.sink();
         let mut rx = gateway.outbound().subscribe_outbound();
         let shutdown = gateway.shutdown_handle();
         let worker = tokio::spawn(gateway.run(agent, false));
 
-        let start = std::time::Instant::now();
         sink.enqueue(inbound("telegram", "1", "a")).await.unwrap();
         sink.enqueue(inbound("telegram", "2", "b")).await.unwrap();
         let one = next_outbound(&mut rx).await;
         let two = next_outbound(&mut rx).await;
-        let elapsed = start.elapsed();
 
         assert!(one.chat_id != two.chat_id, "expected two distinct chats");
-        // Overlap is the property under test, not raw speed. Both turns wait out
-        // the same coalescing window and then run concurrently, so the total is
-        // one window plus one turn. Run sequentially it would be a window plus
-        // two turns, which the bound below excludes.
-        let budget = COALESCE_WINDOW + std::time::Duration::from_millis(450);
+
+        // Overlap is the property under test, and it is checked by looking at
+        // when each turn ran rather than at the total wall-clock time.
+        //
+        // A total is a race against the machine's load. On a loaded CI runner
+        // two turns that *did* overlap can take longer end to end than the
+        // budget, and the test fails for a reason that has nothing to do with
+        // the gateway. The spans say exactly what happened: the second turn
+        // started before the first one finished.
+        let spans = slow.spans.lock().unwrap().clone();
+        assert_eq!(spans.len(), 2, "expected two turns");
+        let (first_start, first_end) = spans[0];
+        let (second_start, second_end) = spans[1];
+        let overlapped = second_start < first_end && first_start < second_end;
         assert!(
-            elapsed < budget,
-            "two 300ms turns took {elapsed:?}, budget {budget:?}; they did not overlap"
+            overlapped,
+            "the two turns did not overlap: first {first_start:?}..{first_end:?}, \
+             second {second_start:?}..{second_end:?}"
         );
 
         shutdown.shutdown();

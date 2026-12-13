@@ -9,8 +9,7 @@ use serde_json::json;
 #[tokio::main]
 async fn main() {
     let policy = NetworkPolicy::new();
-    let fetch = WebFetch::new(policy.clone(), WebFetchConfig::default(), String::new())
-        .expect("fetch tool");
+    let fetch = WebFetch::new(policy.clone(), WebFetchConfig::default(), String::new());
     let result = fetch
         .execute(json!({ "url": "https://example.com/", "maxChars": 400 }))
         .await;
@@ -22,8 +21,7 @@ async fn main() {
     println!("\n=== web_fetch http://127.0.0.1:1/ ===");
     println!("{}", blocked.content);
 
-    let search =
-        WebSearch::new(policy, WebSearchConfig::default(), String::new()).expect("search tool");
+    let search = WebSearch::new(policy, WebSearchConfig::default(), String::new());
     let result = search
         .execute(json!({ "query": "rust programming language", "count": 3 }))
         .await;
@@ -39,8 +37,7 @@ async fn main() {
         nanobot_security::NetworkPolicy::new(),
         config,
         String::new(),
-    )
-    .expect("search tool");
+    );
     let result = search
         .execute(json!({ "query": "rust programming language", "count": 3 }))
         .await;

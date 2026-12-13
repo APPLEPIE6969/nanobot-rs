@@ -602,24 +602,26 @@ pub fn shared_tools(policy: crate::policy::ToolPolicy) -> Arc<ToolRegistry> {
     }
     if policy.web.enable {
         let user_agent = policy.web.user_agent.clone();
-        if let Ok(tool) = crate::web::WebFetch::new(
+        // One HTTP client for both web tools, built on first use.
+        //
+        // Each client carries its own connection pool and its own copy of the
+        // TLS root store — about six megabytes resident — and the idle-RSS
+        // budget does not have room for two of those. Lazily, because a
+        // gateway that never fetches anything should not pay for a web client
+        // it will never use.
+        let client = Arc::new(std::sync::OnceLock::<Result<reqwest::Client, String>>::new());
+        registry.register(std::sync::Arc::new(crate::web::WebFetch::with_client(
             policy.network.clone(),
             policy.web.fetch.clone(),
             user_agent.clone(),
-        ) {
-            registry.register(std::sync::Arc::new(tool));
-        } else {
-            tracing::warn!("the web fetch tool could not be built; its HTTP client failed");
-        }
-        if let Ok(tool) = crate::web::WebSearch::new(
+            client.clone(),
+        )));
+        registry.register(std::sync::Arc::new(crate::web::WebSearch::with_client(
             policy.network.clone(),
             policy.web.search.clone(),
             user_agent,
-        ) {
-            registry.register(std::sync::Arc::new(tool));
-        } else {
-            tracing::warn!("the web search tool could not be built; its HTTP client failed");
-        }
+            client,
+        )));
     }
     Arc::new(registry)
 }

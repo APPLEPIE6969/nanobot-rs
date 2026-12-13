@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use nanobot_config::{WebFetchConfig, WebSearchConfig};
 use nanobot_security::{NetworkError, NetworkPolicy};
 use serde_json::{Map, Value};
+use std::sync::{Arc, OnceLock};
 
 use crate::html;
 use crate::tool::{Tool, ToolResult};
@@ -52,7 +53,7 @@ const DUCKDUCKGO_ENDPOINT: &str = "https://html.duckduckgo.com/html/";
 /// Fetches a URL and extracts its readable content.
 pub struct WebFetch {
     policy: NetworkPolicy,
-    client: reqwest::Client,
+    client: Arc<OnceLock<Result<reqwest::Client, String>>>,
     config: WebFetchConfig,
     user_agent: String,
 }
@@ -63,16 +64,26 @@ impl WebFetch {
     /// # Errors
     ///
     /// Returns an error when the HTTP client cannot be built.
-    pub fn new(
+    pub fn new(policy: NetworkPolicy, config: WebFetchConfig, user_agent: String) -> Self {
+        Self::with_client(policy, config, user_agent, Arc::new(OnceLock::new()))
+    }
+
+    /// Builds the tool on a shared, lazily-built HTTP client.
+    ///
+    /// One client, not one per tool: each client carries its own connection
+    /// pool and its own copy of the TLS root store, and the idle-RSS budget
+    /// does not have room for two of those.
+    ///
+    /// Lazily, because building it loads the root store — about six megabytes
+    /// of resident memory — and a gateway that never fetches anything should
+    /// not pay for a web client it will never use.
+    pub fn with_client(
         policy: NetworkPolicy,
         config: WebFetchConfig,
         user_agent: String,
-    ) -> Result<Self, reqwest::Error> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()?;
-        Ok(Self {
+        client: Arc<OnceLock<Result<reqwest::Client, String>>>,
+    ) -> Self {
+        Self {
             policy,
             client,
             config,
@@ -81,7 +92,21 @@ impl WebFetch {
             } else {
                 user_agent
             },
-        })
+        }
+    }
+
+    /// The HTTP client, built on first use.
+    fn http(&self) -> Result<&reqwest::Client, String> {
+        self.client
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|err| err.clone())
     }
 }
 
@@ -190,7 +215,8 @@ impl WebFetch {
                 .map_err(|err| format!("URL validation failed: {err}"))?;
 
             let response = self
-                .client
+                .http()
+                .map_err(|err| format!("fetch failed: {err}"))?
                 .get(target.url.clone())
                 .header(reqwest::header::USER_AGENT, &self.user_agent)
                 .send()
@@ -261,7 +287,7 @@ impl WebFetch {
 /// Searches the web using the configured provider.
 pub struct WebSearch {
     policy: NetworkPolicy,
-    client: reqwest::Client,
+    client: Arc<OnceLock<Result<reqwest::Client, String>>>,
     config: WebSearchConfig,
     user_agent: String,
     api_user_agent: String,
@@ -273,18 +299,27 @@ impl WebSearch {
     /// # Errors
     ///
     /// Returns an error when the HTTP client cannot be built.
-    pub fn new(
+    pub fn new(policy: NetworkPolicy, config: WebSearchConfig, user_agent: String) -> Self {
+        Self::with_client(policy, config, user_agent, Arc::new(OnceLock::new()))
+    }
+
+    /// Builds the tool on a shared, lazily-built HTTP client.
+    ///
+    /// One client, not one per tool: each client carries its own connection
+    /// pool and its own copy of the TLS root store, and the idle-RSS budget
+    /// does not have room for two of those.
+    ///
+    /// Lazily, because building it loads the root store — about six megabytes
+    /// of resident memory — and a gateway that never searches for anything
+    /// should not pay for a web client it will never use.
+    pub fn with_client(
         policy: NetworkPolicy,
         config: WebSearchConfig,
         user_agent: String,
-    ) -> Result<Self, reqwest::Error> {
-        let timeout = std::time::Duration::from_secs(config.timeout.clamp(1, 300));
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()?;
+        client: Arc<OnceLock<Result<reqwest::Client, String>>>,
+    ) -> Self {
         let configured = user_agent.trim().is_empty();
-        Ok(Self {
+        Self {
             policy,
             client,
             config,
@@ -298,7 +333,22 @@ impl WebSearch {
             } else {
                 user_agent
             },
-        })
+        }
+    }
+
+    /// The HTTP client, built on first use.
+    fn http(&self) -> Result<&reqwest::Client, String> {
+        self.client
+            .get_or_init(|| {
+                let timeout = std::time::Duration::from_secs(self.config.timeout.clamp(1, 300));
+                reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(timeout)
+                    .build()
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(|err| err.clone())
     }
 }
 
@@ -408,7 +458,8 @@ impl WebSearch {
             .map_err(|err: NetworkError| format!("search endpoint blocked: {err}"))?;
 
         let response = self
-            .client
+            .http()
+            .map_err(|err| format!("DuckDuckGo search failed: {err}"))?
             .post(target.url.clone())
             .header(reqwest::header::USER_AGENT, &self.user_agent)
             .form(&[("q", query)])
@@ -457,7 +508,8 @@ impl WebSearch {
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
         let response = self
-            .client
+            .http()
+            .map_err(|err| format!("Brave search failed: {err}"))?
             .get(target.url.clone())
             .query(&[("q", query), ("count", count.to_string().as_str())])
             .header("X-Subscription-Token", &self.config.api_key)
@@ -514,9 +566,10 @@ impl WebSearch {
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
         let response = self
-            .client
+            .http()
+            .map_err(|err| format!("Tavily search failed: {err}"))?
             .post(target.url.clone())
-            .header(reqwest::header::USER_AGENT, &self.user_agent)
+            .header(reqwest::header::USER_AGENT, &self.api_user_agent)
             .json(&serde_json::json!({
                 "api_key": self.config.api_key,
                 "query": query,
@@ -580,7 +633,8 @@ impl WebSearch {
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
         let response = self
-            .client
+            .http()
+            .map_err(|err| format!("Wikipedia search failed: {err}"))?
             .get(target.url.clone())
             .query(&[("srsearch", query), ("srlimit", count.to_string().as_str())])
             .header(reqwest::header::USER_AGENT, &self.api_user_agent)
@@ -640,7 +694,8 @@ impl WebSearch {
             .map_err(|err| format!("search endpoint blocked: {err}"))?;
 
         let response = self
-            .client
+            .http()
+            .map_err(|err| format!("SearXNG search failed: {err}"))?
             .get(target.url.clone())
             .query(&[("q", query), ("format", "json")])
             .header(reqwest::header::USER_AGENT, &self.api_user_agent)

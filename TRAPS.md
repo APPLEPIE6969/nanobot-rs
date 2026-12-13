@@ -268,6 +268,44 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### A test that measures wall-clock time is a test that measures the machine
+
+`two_sessions_run_concurrently` asserted that two 300 ms turns finished within
+a budget derived from the coalescing window. On a loaded Windows CI runner the
+two turns took 902 ms against an 850 ms budget — and the failure message said
+"they did not overlap", which was **false**. They had overlapped; the machine
+had been slow.
+
+The test was checking the right property by the wrong means. Overlap is a
+relation between two intervals, and the intervals are available: the test's
+provider records when each turn started and finished, and the assertion is
+that the second turn started before the first one finished.
+
+A total is a race against everything else on the machine. A relation between
+two recorded intervals is not.
+
+Generalisable: when a test asserts a *concurrency* property, measure the
+concurrency. A duration bound is a proxy for it, and proxies fail under load
+in exactly the situation where you most want the test to be reliable.
+
+### A second HTTP client costs six megabytes of resident memory
+
+The web tools were added with their own `reqwest::Client`. The gateway's idle
+RSS went from 12.8 MB to 19.0 MB (debug build).
+
+The cause is not obvious from the code: a `reqwest::Client` carries its own
+copy of the TLS root store, and building one loads roughly six megabytes of
+certificate data into the resident set. Two web tools, two clients, twelve
+megabytes — for a gateway that may never fetch anything.
+
+The fix is two things: one client shared between the two tools, and built
+**lazily**, so a gateway that never fetches anything never pays for it. The
+client is now behind a `OnceLock` that is filled on the first request.
+
+The measurement that found this was the idle-RSS figure in `PLAN.md` §2.1,
+which is an acceptance criterion rather than a nicety. It was worth re-measuring
+after adding a subsystem, even though the subsystem was optional.
+
 ### A CI step that works on Linux is not a step that works on Windows
 
 The workflow read the pinned compiler out of `rust-toolchain.toml` with
