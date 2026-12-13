@@ -118,6 +118,11 @@ pub struct AgentLoop {
     ///
     /// `None` means `/cron` says so rather than pretending there are no jobs.
     cron: Option<Arc<nanobot_cron::CronService>>,
+    /// The skills available to the agent.
+    ///
+    /// The summary goes into the prompt; a skill a message names with
+    /// `$skill-name` has its body loaded into the turn.
+    skills: Option<Arc<nanobot_skills::SkillsLoader>>,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -158,6 +163,7 @@ impl AgentLoop {
             extra_read_roots,
             pairing: None,
             cron: None,
+            skills: None,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -175,6 +181,12 @@ impl AgentLoop {
     /// Builds a loop that can answer the `/cron` command.
     pub fn with_cron(mut self, service: Arc<nanobot_cron::CronService>) -> Self {
         self.cron = Some(service);
+        self
+    }
+
+    /// Builds a loop that knows about skills.
+    pub fn with_skills(mut self, loader: Arc<nanobot_skills::SkillsLoader>) -> Self {
+        self.skills = Some(loader);
         self
     }
 
@@ -212,6 +224,9 @@ impl AgentLoop {
         );
         for root in &self.extra_read_roots {
             ctx = ctx.with_extra_root(root.clone());
+        }
+        if let Some(loader) = &self.skills {
+            ctx = ctx.with_skills(loader.summary());
         }
         build_system_prompt(&ctx)
     }
@@ -268,6 +283,16 @@ impl AgentLoop {
                 .map(entry_to_message),
         );
         messages.push(Message::user(&inbound.content));
+
+        // A skill the message named with `$skill-name` has its instructions
+        // loaded into the turn. The user asked for that skill by name, so
+        // making the model go and find it would be a needless round trip.
+        if let Some(loader) = &self.skills {
+            let context = loader.context_for(&inbound.content);
+            if !context.is_empty() {
+                messages.push(Message::system(&context));
+            }
+        }
 
         // Upstream checks the request it is about to send rather than counting
         // turns: a count guesses at pressure, while the actual request is what
@@ -680,17 +705,20 @@ fn now_millis() -> i64 {
 /// could end up with a web tool that has no SSRF guard, and nothing would say
 /// so.
 pub fn shared_tools(policy: crate::policy::ToolPolicy) -> Arc<ToolRegistry> {
-    shared_tools_with_cron(policy, None)
+    shared_tools_with_cron(policy, None, None)
 }
 
-/// The tools the loop should see, with the cron tool when a service is given.
+/// The tools the loop should see, with the cron and skill tools when their
+/// services are given.
 ///
 /// The cron tool is registered here rather than by the caller so that it gets
 /// the same registry as everything else, and so a gateway that has a cron
-/// service always has the tool that can use it.
+/// service always has the tool that can use it. The same is true of the skill
+/// tool.
 pub fn shared_tools_with_cron(
     policy: crate::policy::ToolPolicy,
     cron: Option<(Arc<nanobot_cron::CronService>, String)>,
+    skills: Option<Arc<nanobot_skills::SkillsLoader>>,
 ) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     for tool in crate::read_only_tools(
@@ -702,6 +730,11 @@ pub fn shared_tools_with_cron(
     }
     for tool in crate::write_tools(&policy.workspace, policy.restrict_to_workspace) {
         registry.register(tool);
+    }
+    if let Some(loader) = &skills {
+        registry.register(std::sync::Arc::new(crate::skills::SkillTool::new(
+            loader.clone(),
+        )));
     }
     if let Some((service, timezone)) = cron {
         registry.register(std::sync::Arc::new(crate::cron_runner::CronTool::new(

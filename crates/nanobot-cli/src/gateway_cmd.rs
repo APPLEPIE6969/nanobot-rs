@@ -74,6 +74,12 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             configured.to_string()
         }
     };
+    // The skills, discovered from the workspace's own `skills` directory.
+    let skills = Arc::new(nanobot_skills::SkillsLoader::new(
+        workspace_root(&config),
+        None,
+        config.agents.defaults.disabled_skills.clone(),
+    ));
 
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
@@ -86,6 +92,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
             cron_service
                 .clone()
                 .map(|service| (service, timezone.clone())),
+            Some(skills.clone()),
         ),
         LoopConfig {
             model,
@@ -102,6 +109,7 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         Some(service) => agent.with_cron(service),
         None => agent,
     };
+    let agent = agent.with_skills(skills.clone());
 
     let bus = MessageBus::new();
     let (sink, inbound) = bus.clone().into_parts();

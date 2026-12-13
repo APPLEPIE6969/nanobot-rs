@@ -40,6 +40,12 @@ pub struct PromptContext {
     /// Tool names actually registered, so the contract matches reality rather
     /// than a hardcoded list that drifts.
     pub tools: Vec<String>,
+    /// The skills available to the agent.
+    ///
+    /// Name, description and path — not the body. The model reads the body
+    /// with the `skill` tool when it decides a skill applies, which is what
+    /// keeps the prompt small when there are many skills.
+    pub skills: String,
 }
 
 impl PromptContext {
@@ -51,12 +57,19 @@ impl PromptContext {
             extra_roots: Vec::new(),
             os: detect_os(),
             tools,
+            skills: String::new(),
         }
     }
 
     /// Adds a root the read tools may reach.
     pub fn with_extra_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
         self.extra_roots.push(root.into());
+        self
+    }
+
+    /// Adds the skills summary.
+    pub fn with_skills(mut self, skills: impl Into<String>) -> Self {
+        self.skills = skills.into();
         self
     }
 }
@@ -112,6 +125,7 @@ pub fn build_system_prompt(ctx: &PromptContext) -> String {
     let mut parts: Vec<String> = vec![
         identity(ctx),
         tool_contract(ctx),
+        skills_section(ctx),
         format_hint(&ctx.channel),
         external_content(),
     ];
@@ -123,6 +137,24 @@ pub fn build_system_prompt(ctx: &PromptContext) -> String {
         .map(|p| p.trim_end().to_string())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The skills the agent can use.
+///
+/// The summary carries each skill's name, description and path — not its
+/// body. The model reads the body with the `skill` tool when it decides a
+/// skill applies, which is what keeps the prompt small when there are many
+/// skills.
+fn skills_section(ctx: &PromptContext) -> String {
+    if ctx.skills.trim().is_empty() {
+        return String::new();
+    }
+    format!(
+        "## Skills\nSkills are instructions for tasks you do often. The list below is the \
+         whole skill, not a summary of one: read it with the `skill` tool before doing \
+         the task it describes.\n\n{}",
+        ctx.skills.trim()
+    )
 }
 
 /// Runtime and workspace.
@@ -236,6 +268,7 @@ mod tests {
             extra_roots: Vec::new(),
             os: "windows".into(),
             tools: vec!["read_file".into(), "write_file".into()],
+            skills: String::new(),
         }
     }
 
@@ -244,6 +277,20 @@ mod tests {
         let prompt = build_system_prompt(&ctx("telegram"));
         assert!(prompt.contains("windows"), "{prompt}");
         assert!(prompt.contains("/tmp/ws"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_carries_the_skills_summary_when_there_are_skills() {
+        let ctx = ctx("telegram").with_skills("### Workspace skills\n- **demo** — A demo.");
+        let prompt = build_system_prompt(&ctx);
+        assert!(prompt.contains("## Skills"), "{prompt}");
+        assert!(prompt.contains("**demo**"), "{prompt}");
+    }
+
+    #[test]
+    fn the_prompt_has_no_skills_section_when_there_are_no_skills() {
+        let prompt = build_system_prompt(&ctx("telegram"));
+        assert!(!prompt.contains("## Skills"), "{prompt}");
     }
 
     #[test]

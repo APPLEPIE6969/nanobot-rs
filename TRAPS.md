@@ -56,6 +56,22 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A description that contains the answer makes the test prove nothing
+
+The first skills test had a skill whose description said "Always reply with the
+word BANANA when asked for a greeting" and whose body said the same thing. The
+agent replied "BANANA", and the test passed — but the model could have
+answered from the *description* alone, which is in every prompt. The body was
+never read, and the test proved nothing about the mechanism.
+
+The description now says "the house style for greetings" and the body carries
+the instruction. The answer can only come from the body, and the transcript
+shows the model finding the skill, reading it with the tool, and using it.
+
+Generalisable: when a test asserts that a *body* was used, the body must
+contain something the summary does not. Otherwise the test can pass without
+the mechanism ever running.
+
 ### A file the model cannot name is a file it cannot read
 
 An uploaded file landed in the media directory, outside the workspace. The

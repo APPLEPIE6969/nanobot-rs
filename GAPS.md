@@ -118,7 +118,12 @@ Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
   `cron` tool, and `/cron` lists them. Not done: the *trigger* half — upstream's
   local triggers, which are prompts bound to a chat rather than schedules —
   and the heartbeat evaluator.
-- **Skills and templates** — entirely absent.
+- ~~**Skills and templates**~~ — **mostly done**: a `nanobot-skills` crate
+  discovers `SKILL.md` files from the workspace's `skills` directory, parses
+  the frontmatter, and makes them available through the prompt's summary and a
+  `skill` tool. A message can name a skill with `$skill-name`. Not done: the
+  eleven *built-in* skills, plugin-provided skills, and the skills marketplace.
+- **Dream and memory** — not started.
 - ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`). Not done: the `/v1/responses` surface.
 - ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
   remove | start | stop | restart | status`. The NSSM invocation follows

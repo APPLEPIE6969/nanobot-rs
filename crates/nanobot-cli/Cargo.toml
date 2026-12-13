@@ -19,6 +19,7 @@ nanobot-provider.workspace = true
 nanobot-tools.workspace = true
 nanobot-pairing.workspace = true
 nanobot-cron.workspace = true
+nanobot-skills.workspace = true
 nanobot-api.workspace = true
 serde_json.workspace = true
 clap.workspace = true

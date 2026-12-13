@@ -916,6 +916,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1071,6 +1077,7 @@ dependencies = [
  "nanobot-cron",
  "nanobot-pairing",
  "nanobot-provider",
+ "nanobot-skills",
  "nanobot-tools",
  "nanobot-types",
  "serde_json",
@@ -1156,6 +1163,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanobot-skills"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "yaml_serde",
+]
+
+[[package]]
 name = "nanobot-tools"
 version = "0.1.0"
 dependencies = [
@@ -1169,6 +1187,7 @@ dependencies = [
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-security",
+ "nanobot-skills",
  "nanobot-types",
  "os_info",
  "reqwest",
@@ -2513,6 +2532,19 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
+]
 
 [[package]]
 name = "yoke"

@@ -181,6 +181,27 @@ config and workspace paths are baked into the service as absolute paths, because
 a service runs under a different account from the person who installed it — and
 `~` would resolve to that account's home directory instead of yours.
 
+### Skills
+
+Drop a directory into your workspace's `skills` folder:
+
+```
+~/.nanobot/workspace/skills/my-skill/SKILL.md
+```
+
+```markdown
+---
+name: my-skill
+description: The house style for commit messages.
+---
+
+Write every commit message in the imperative mood, under 50 characters.
+```
+
+The agent sees the skill's name and description, and reads the full
+instructions when it decides the skill applies. A message can name one
+directly with `$my-skill`.
+
 ---
 
 ## Using it
@@ -240,6 +261,8 @@ addresses all of them, not five replies.
 - **Memory** — session transcripts, and compaction into checkpoints.
 - **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
   in the chat that asked for it, and the reply lands back there.
+- **Skills** — drop a `SKILL.md` into your workspace's `skills` directory and
+  the agent can use it. No code change, no restart.
 - **Windows service** — `nanobot service install` registers the gateway with the
   service control manager through NSSM, so it starts at boot and restarts itself
   when it dies.

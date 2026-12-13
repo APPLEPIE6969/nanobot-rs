@@ -16,6 +16,34 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Skills: teach the agent something without changing the code
+
+A new `nanobot-skills` crate discovers skills from the workspace's `skills`
+directory. A skill is a `SKILL.md` — YAML frontmatter for the name and
+description, markdown below for the instruction — and it is the extension
+mechanism that needs no code change: a user drops a directory into their
+workspace and the agent can use it.
+
+**The discovery is progressive.** The prompt carries each skill's name,
+description and path — *not* its body. The agent reads the body with the `skill`
+tool when it decides the skill applies. A workspace with fifty skills does not
+put fifty skill bodies into every request.
+
+**A message can name a skill directly**, with `$skill-name`, and the skill's
+instructions are loaded into that turn. The user asked for that skill by name,
+so making the model go and find it would be a needless round trip.
+
+The frontmatter is parsed with a YAML parser rather than a hand-rolled reader.
+It is an on-disk format, and a skill author who writes a nested map should get
+what they wrote.
+
+Verified live: a skill whose description said only "the house style for
+greetings", and whose body said to reply "KANGAROO", changed the answer to
+exactly that — and the transcript shows the model finding the skill, reading it
+with the tool, and using it.
+
+fmt, clippy -D warnings, build clean; 1102 tests pass.
+
 ## 13-12-2026 - Scheduled jobs: the agent can schedule things
 
 A new `nanobot-cron` crate holds the job store, the schedules and the
