@@ -4,6 +4,8 @@
 pub mod agent_loop;
 pub mod commands;
 pub mod compaction;
+pub mod context;
+pub mod cron_runner;
 pub mod filesystem;
 pub mod gateway;
 pub mod html;
@@ -20,7 +22,10 @@ pub mod tool;
 pub mod web;
 pub mod write;
 
-pub use agent_loop::{AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools};
+pub use agent_loop::{
+    AgentLoop, LoopConfig, LoopError, TurnOutcome, shared_tools, shared_tools_with_cron,
+};
+pub use cron_runner::{CronRunner, CronTool, JobBinding};
 pub use filesystem::read_only_tools;
 pub use gateway::{Gateway, GatewayError, ShutdownHandle};
 pub use markdown::to_telegram_html;

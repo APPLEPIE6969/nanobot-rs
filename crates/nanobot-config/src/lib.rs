@@ -76,9 +76,13 @@ impl Paths {
         self.workspace.join("memory")
     }
 
-    /// Cron job store inside the workspace.
+    /// Cron job store inside the instance's data directory.
+    ///
+    /// The data directory, not the workspace: upstream keeps the cron store
+    /// with the rest of the instance state, and a store that moved when the
+    /// workspace moved would silently lose every job.
     pub fn cron(&self) -> std::path::PathBuf {
-        self.workspace.join("cron").join("jobs.json")
+        self.data_dir().join("cron").join("jobs.json")
     }
 }
 
@@ -108,6 +112,9 @@ mod tests {
         assert_eq!(p.media(), std::path::PathBuf::from("/data/nanobot/media"));
         // The workspace ones travel with the workspace, not the config.
         assert_eq!(p.memory(), std::path::PathBuf::from("/work/memory"));
-        assert_eq!(p.cron(), std::path::PathBuf::from("/work/cron/jobs.json"));
+        assert_eq!(
+            p.cron(),
+            std::path::PathBuf::from("/data/nanobot/cron/jobs.json")
+        );
     }
 }

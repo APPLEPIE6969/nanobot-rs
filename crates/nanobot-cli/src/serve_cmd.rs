@@ -10,7 +10,7 @@
 
 use crate::Cli;
 use nanobot_config::{Config, paths};
-use nanobot_tools::{AgentLoop, LoopConfig, shared_tools};
+use nanobot_tools::{AgentLoop, LoopConfig, shared_tools_with_cron};
 use std::sync::Arc;
 
 /// Starts the API server and runs it until Ctrl-C.
@@ -38,14 +38,34 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // The media directory is readable by the file tools: an uploaded file that
     // no tool can open is a file the agent cannot answer a question about.
     let media_root = paths::media_dir(&config_path);
+    // The cron service, so a job can be scheduled from an API conversation.
+    let cron_store = nanobot_cron::CronStoreFile::new(
+        paths::runtime_data_dir(&config_path)
+            .join("cron")
+            .join("jobs.json"),
+    );
+    let cron_service = nanobot_cron::CronService::open(cron_store)
+        .ok()
+        .map(Arc::new);
+    let timezone = {
+        let configured = config.agents.defaults.timezone.trim();
+        if configured.is_empty() {
+            "UTC".to_string()
+        } else {
+            configured.to_string()
+        }
+    };
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
         ))),
         provider,
-        shared_tools(
+        shared_tools_with_cron(
             nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
                 .with_extra_read_root(media_root.clone()),
+            cron_service
+                .clone()
+                .map(|service| (service, timezone.clone())),
         ),
         LoopConfig {
             model: model.clone(),
@@ -57,12 +77,44 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         workspace_root(&config),
         vec![media_root.clone()],
     );
+    let agent = match cron_service.clone() {
+        Some(service) => agent.with_cron(service),
+        None => agent,
+    };
 
     eprintln!("nanobot API starting (model {model})");
     eprintln!(
         "  sessions: {}",
         paths::sessions_dir(&config_path).display()
     );
+
+    // The cron runner, so a job scheduled from an API conversation fires. A
+    // job that is stored but never runs is worse than no job at all.
+    let bus = nanobot_bus::MessageBus::new();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    if let Some(service) = cron_service.clone() {
+        let runner = Arc::new(nanobot_tools::CronRunner::new(
+            service.clone(),
+            agent.clone(),
+            bus.clone(),
+            config.agents.defaults.unified_session,
+        ));
+        let executor: Arc<dyn nanobot_cron::CronExecutor> = runner;
+        let cron_stop = stop_rx.clone();
+        let counted = service.clone();
+        tokio::spawn(async move {
+            nanobot_tools::cron_runner::run_cron(service, executor, cron_stop).await;
+        });
+        eprintln!("  cron: {} job(s)", counted.list(true).len());
+    }
+    // The bus is held so the inbound queue stays open for the process's life.
+    let _bus = bus.clone();
+    let _stop = stop_tx;
+    // Subscribed so a cron job's reply has somewhere to go. Without a
+    // receiver the bus refuses the publish and the run is recorded as a
+    // failure — and the API's caller sees the reply in the transcript on their
+    // next request with the same session id.
+    let _keepalive = bus.subscribe_outbound();
 
     // Uploaded media lives under the instance's media directory, namespaced by
     // channel the way upstream does it, so an API upload is not confused with

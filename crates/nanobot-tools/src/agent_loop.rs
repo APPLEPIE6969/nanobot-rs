@@ -114,6 +114,10 @@ pub struct AgentLoop {
     /// `None` means pairing is not available: `/pairing` says so, and the
     /// Telegram channel drops an unapproved sender rather than answering one.
     pairing: Option<Arc<nanobot_pairing::PairingStore>>,
+    /// The cron service, when the deployment has one.
+    ///
+    /// `None` means `/cron` says so rather than pretending there are no jobs.
+    cron: Option<Arc<nanobot_cron::CronService>>,
     /// Monotonic per-turn id.
     ///
     /// A counter, not a random id, because the value only has to be unique
@@ -153,6 +157,7 @@ impl AgentLoop {
             workspace,
             extra_read_roots,
             pairing: None,
+            cron: None,
             config,
             stream_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -164,6 +169,12 @@ impl AgentLoop {
     /// a sender was given is the code `/pairing approve` can act on.
     pub fn with_pairing(mut self, store: Arc<nanobot_pairing::PairingStore>) -> Self {
         self.pairing = Some(store);
+        self
+    }
+
+    /// Builds a loop that can answer the `/cron` command.
+    pub fn with_cron(mut self, service: Arc<nanobot_cron::CronService>) -> Self {
+        self.cron = Some(service);
         self
     }
 
@@ -206,6 +217,10 @@ impl AgentLoop {
     }
 
     /// Runs one turn.
+    ///
+    /// The turn runs inside a [`crate::context::TurnContext`], so a tool that
+    /// needs to know where it was called from — the cron tool, which binds a
+    /// new job to this session — can ask.
     pub async fn handle(
         &self,
         inbound: &InboundMessage,
@@ -213,16 +228,31 @@ impl AgentLoop {
         unified: bool,
     ) -> Result<TurnOutcome, LoopError> {
         let key = self.session_key_for(inbound, unified);
+        let context = crate::context::TurnContext {
+            session_key: key.clone(),
+            channel: inbound.channel.clone(),
+            chat_id: inbound.chat_id.clone(),
+        };
+        crate::context::scope(context, self.handle_in(inbound, sink, unified, &key)).await
+    }
 
+    /// The body of a turn, with the session key already worked out.
+    async fn handle_in(
+        &self,
+        inbound: &InboundMessage,
+        sink: &mut dyn nanobot_provider::EventSink,
+        _unified: bool,
+        key: &str,
+    ) -> Result<TurnOutcome, LoopError> {
         // Answered before any request is built. A command handed to the model comes
         // back as prose, because the model has never heard of `/new`.
         if let Some(command) = crate::commands::parse(&inbound.content) {
-            return self.run_command(command, &key, inbound, sink).await;
+            return self.run_command(command, key, inbound, sink).await;
         }
 
         // Checked before loading so a channel that requires an existing session
         // is refused rather than silently creating one.
-        if inbound.require_existing_session && !self.store.exists(&key) {
+        if inbound.require_existing_session && !self.store.exists(key) {
             return Err(LoopError::NoExistingSession);
         }
 
@@ -233,7 +263,7 @@ impl AgentLoop {
         let mut messages: Vec<Message> = vec![Message::system(self.system_prompt_for(inbound))];
         messages.extend(
             self.store
-                .replay(&key, self.config.history_messages)?
+                .replay(key, self.config.history_messages)?
                 .iter()
                 .map(entry_to_message),
         );
@@ -245,7 +275,7 @@ impl AgentLoop {
         // failure cannot cost the question.
         if let Some(limit) = self.config.compact_trigger_chars {
             if request_chars(&messages) > limit {
-                match self.compact(&key, sink).await {
+                match self.compact(key, sink).await {
                     Ok(Some(report)) => {
                         tracing::info!(
                             session = %key,
@@ -260,7 +290,7 @@ impl AgentLoop {
                         messages.push(Message::system(self.system_prompt_for(inbound)));
                         messages.extend(
                             self.store
-                                .replay(&key, self.config.history_messages)?
+                                .replay(key, self.config.history_messages)?
                                 .iter()
                                 .map(entry_to_message),
                         );
@@ -281,7 +311,7 @@ impl AgentLoop {
         // Recorded before the run, so a turn that fails still leaves the
         // question on disk. Losing the question while keeping the answer is
         // worse than the reverse.
-        self.append(&key, "user", &inbound.content, &[]);
+        self.append(key, "user", &inbound.content, &[]);
 
         let spec = AgentRunSpec {
             messages,
@@ -314,7 +344,7 @@ impl AgentLoop {
         // order it happened. A transcript that records only the questions and
         // the final answer loses every fact the model learned along the way, so
         // a later turn sees a conclusion with no evidence for it.
-        self.persist_tool_traffic(&key, &result.messages, prompt_count);
+        self.persist_tool_traffic(key, &result.messages, prompt_count);
 
         if !result.content.trim().is_empty() {
             // A reply that stops mid-sentence is the failure users notice, and
@@ -331,9 +361,9 @@ impl AgentLoop {
                     "reply appears to have been cut off mid-sentence"
                 );
             }
-            self.append(&key, "assistant", &result.content, &[]);
+            self.append(key, "assistant", &result.content, &[]);
         } else if let Some(error) = &result.error {
-            self.append(&key, "assistant", error, &[]);
+            self.append(key, "assistant", error, &[]);
         }
 
         let stream_id = format!(
@@ -354,7 +384,7 @@ impl AgentLoop {
         };
 
         Ok(TurnOutcome {
-            session_key: key,
+            session_key: key.to_string(),
             outbound,
             result,
         })
@@ -473,6 +503,38 @@ impl AgentLoop {
                     store.handle_command(&inbound.channel, rest)
                 }
                 None => "Pairing is not available here.".to_string(),
+            },
+            crate::commands::Command::Cron => match self.cron.as_ref() {
+                Some(service) => {
+                    let jobs = service.list(true);
+                    if jobs.is_empty() {
+                        "No scheduled jobs.".to_string()
+                    } else {
+                        let mut lines = vec!["Scheduled jobs:".to_string()];
+                        for job in jobs {
+                            let timing = match job.schedule.kind {
+                                nanobot_cron::ScheduleKind::Cron => format!(
+                                    "cron: {}",
+                                    job.schedule.expr.as_deref().unwrap_or_default()
+                                ),
+                                nanobot_cron::ScheduleKind::Every => format!(
+                                    "every {} minute(s)",
+                                    job.schedule.every_ms.unwrap_or(0) / 60_000
+                                ),
+                                nanobot_cron::ScheduleKind::At => "once".to_string(),
+                            };
+                            lines.push(format!(
+                                "- {} | {} | {} | {}",
+                                job.id,
+                                job.name,
+                                timing,
+                                if job.enabled { "enabled" } else { "disabled" }
+                            ));
+                        }
+                        lines.join("\n")
+                    }
+                }
+                None => "Scheduled jobs are not available here.".to_string(),
             },
             other => {
                 crate::commands::run(other, &self.store, key, &self.config.model, &self.workspace)
@@ -618,6 +680,18 @@ fn now_millis() -> i64 {
 /// could end up with a web tool that has no SSRF guard, and nothing would say
 /// so.
 pub fn shared_tools(policy: crate::policy::ToolPolicy) -> Arc<ToolRegistry> {
+    shared_tools_with_cron(policy, None)
+}
+
+/// The tools the loop should see, with the cron tool when a service is given.
+///
+/// The cron tool is registered here rather than by the caller so that it gets
+/// the same registry as everything else, and so a gateway that has a cron
+/// service always has the tool that can use it.
+pub fn shared_tools_with_cron(
+    policy: crate::policy::ToolPolicy,
+    cron: Option<(Arc<nanobot_cron::CronService>, String)>,
+) -> Arc<ToolRegistry> {
     let mut registry = ToolRegistry::new();
     for tool in crate::read_only_tools(
         &policy.workspace,
@@ -628,6 +702,19 @@ pub fn shared_tools(policy: crate::policy::ToolPolicy) -> Arc<ToolRegistry> {
     }
     for tool in crate::write_tools(&policy.workspace, policy.restrict_to_workspace) {
         registry.register(tool);
+    }
+    if let Some((service, timezone)) = cron {
+        registry.register(std::sync::Arc::new(crate::cron_runner::CronTool::new(
+            service,
+            timezone,
+            crate::cron_runner::JobBinding {
+                // The real binding comes from the turn; this is the fallback
+                // for a call outside one.
+                session_key: String::new(),
+                channel: String::new(),
+                chat_id: String::new(),
+            },
+        )));
     }
     if policy.web.enable {
         let user_agent = policy.web.user_agent.clone();

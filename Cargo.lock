@@ -1068,6 +1068,7 @@ dependencies = [
  "nanobot-api",
  "nanobot-bus",
  "nanobot-config",
+ "nanobot-cron",
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-tools",
@@ -1091,6 +1092,22 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "nanobot-cron"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1144,9 +1161,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "chrono-tz",
  "futures",
  "nanobot-bus",
  "nanobot-config",
+ "nanobot-cron",
  "nanobot-pairing",
  "nanobot-provider",
  "nanobot-security",

@@ -11,7 +11,7 @@ use crate::Cli;
 use nanobot_bus::MessageBus;
 use nanobot_config::{Config, paths};
 use nanobot_provider::Provider;
-use nanobot_tools::{AgentLoop, Gateway, LoopConfig, shared_tools};
+use nanobot_tools::{AgentLoop, Gateway, LoopConfig, shared_tools_with_cron};
 use std::sync::Arc;
 
 /// Starts the gateway and runs it until Ctrl-C.
@@ -38,14 +38,54 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let pairing = Arc::new(nanobot_pairing::PairingStore::new(
         paths::runtime_data_dir(&config_path).join("pairing.json"),
     ));
+    // The cron service. A job that is stored but never runs is worse than no
+    // job at all, so the runner starts with the gateway and stops with it.
+    //
+    // Built *before* the agent loop, because the loop's registry has to carry
+    // the cron tool: an agent that cannot see the tool cannot be asked to
+    // schedule anything.
+    let cron_store = nanobot_cron::CronStoreFile::new(
+        paths::runtime_data_dir(&config_path)
+            .join("cron")
+            .join("jobs.json"),
+    );
+    let cron_service = match nanobot_cron::CronService::open(cron_store) {
+        Ok(service) => {
+            // Recomputed at startup: a job whose time passed while the process
+            // was down should run when it comes back rather than waiting a
+            // whole interval.
+            service.recompute();
+            Some(Arc::new(service))
+        }
+        Err(err) => {
+            eprintln!("  cron: not started ({err})");
+            None
+        }
+    };
+    let cron_count = cron_service
+        .as_ref()
+        .map(|s| s.list(true).len())
+        .unwrap_or(0);
+    let timezone = {
+        let configured = config.agents.defaults.timezone.trim();
+        if configured.is_empty() {
+            "UTC".to_string()
+        } else {
+            configured.to_string()
+        }
+    };
+
     let agent = AgentLoop::with_extra_read_roots(
         Arc::new(nanobot_bus::SessionStore::new(paths::sessions_dir(
             &config_path,
         ))),
         provider,
-        shared_tools(
+        shared_tools_with_cron(
             nanobot_tools::ToolPolicy::from_config(&config, workspace_root(&config))
                 .with_extra_read_root(media_root.clone()),
+            cron_service
+                .clone()
+                .map(|service| (service, timezone.clone())),
         ),
         LoopConfig {
             model,
@@ -58,10 +98,14 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         vec![media_root.clone()],
     )
     .with_pairing(pairing.clone());
+    let agent = match cron_service.clone() {
+        Some(service) => agent.with_cron(service),
+        None => agent,
+    };
 
     let bus = MessageBus::new();
     let (sink, inbound) = bus.clone().into_parts();
-    let gateway = Gateway::from_parts(Arc::new(bus), inbound, sink.clone());
+    let gateway = Gateway::from_parts(Arc::new(bus.clone()), inbound, sink.clone());
     let shutdown = gateway.shutdown_handle();
     let shutdown_tx = shutdown.subscribe();
     // Held for the process lifetime: dropping the last sink closes the inbound
@@ -72,6 +116,22 @@ pub async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     // attaches. Without a subscriber `publish_outbound` fails and the reply is
     // dropped, which would look like the agent ignoring the user.
     let _keepalive = gateway.outbound().subscribe_outbound();
+
+    // The cron service runs alongside the gateway.
+    if let Some(service) = cron_service {
+        let runner = Arc::new(nanobot_tools::CronRunner::new(
+            service.clone(),
+            agent.clone(),
+            bus.clone(),
+            config.agents.defaults.unified_session,
+        ));
+        let executor: Arc<dyn nanobot_cron::CronExecutor> = runner;
+        let cron_stop = shutdown_tx.clone();
+        tokio::spawn(async move {
+            nanobot_tools::cron_runner::run_cron(service, executor, cron_stop).await;
+        });
+        eprintln!("  cron: {cron_count} job(s)");
+    }
 
     eprintln!("nanobot gateway started (model {})", agent.model_name());
     eprintln!(

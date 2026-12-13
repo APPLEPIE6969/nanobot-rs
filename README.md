@@ -196,6 +196,7 @@ Commands:
 /history    recent turns in this session
 /compact    fold this session into a summary
 /pairing    list, approve, deny or revoke a pairing code
+/cron       list the scheduled jobs
 /stop       cancel the turn in progress
 ```
 
@@ -237,6 +238,8 @@ addresses all of them, not five replies.
   tools to the workspace; leave it off and they are not confined, which is
   upstream's behaviour and what the key says.
 - **Memory** — session transcripts, and compaction into checkpoints.
+- **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
+  in the chat that asked for it, and the reply lands back there.
 - **Windows service** — `nanobot service install` registers the gateway with the
   service control manager through NSSM, so it starts at boot and restarts itself
   when it dies.

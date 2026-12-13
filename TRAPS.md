@@ -370,6 +370,25 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### A job added while the runner is idle waits for the next poll
+
+The cron runner woke when the next job was due, and polled once a minute when
+there was nothing to do. A job added during that minute was noticed — up to a
+minute later.
+
+The live test caught it: the agent scheduled a job that ran every ten
+seconds, and after thirty-five seconds the job had never fired. The service
+was asleep, and nothing woke it.
+
+The fix is a notification: the service wakes the runner whenever the jobs
+change, and the runner waits on the notification as well as on the timer. The
+wake has to be a *stored* permit rather than a broadcast, or a change made
+between two waits is lost — the same shape as the shutdown-flag trap below.
+
+Generalisable: a poller that also has a writer needs a path from the writer to
+the poller. "The poller will notice soon enough" is a latency bug waiting for
+a user to care about it.
+
 ### A test that measures wall-clock time is a test that measures the machine
 
 `two_sessions_run_concurrently` asserted that two 300 ms turns finished within

@@ -112,8 +112,13 @@ Missing: `webui`, `trigger`, `sessions`, `channels`, `plugins`,
   the project directory or the access mode mid-session, and there is no system
   sandbox (bwrap, seatbelt) under the application-level guards. `nanobot-security`'s
   `WorkspaceScope` is the shape for it and the resolver is not written.
+- ~~**Cron and triggers**~~ — **mostly done**: a `nanobot-cron` crate holds the
+  store, the schedules (`at`, `every`, `cron` with a timezone) and the runner,
+  in upstream's `jobs.json` format. The agent schedules jobs through the
+  `cron` tool, and `/cron` lists them. Not done: the *trigger* half — upstream's
+  local triggers, which are prompts bound to a chat rather than schedules —
+  and the heartbeat evaluator.
 - **Skills and templates** — entirely absent.
-- **Cron and triggers** — 2,056 lines combined.
 - ~~**OpenAI-compatible API server**~~ — **done** for `serve`: `POST /v1/chat/completions` (streaming and not), `GET /v1/models`, `GET /health`, bearer auth, `session_id` isolation, and uploads (base64 `data:` URLs and `multipart/form-data`). Not done: the `/v1/responses` surface.
 - ~~**Windows service wrapper (NSSM)**~~ — **done**: `nanobot service install |
   remove | start | stop | restart | status`. The NSSM invocation follows

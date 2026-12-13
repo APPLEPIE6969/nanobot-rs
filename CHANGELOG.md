@@ -16,6 +16,48 @@ than guessed at.
 
 ---
 
+## 13-12-2026 - Scheduled jobs: the agent can schedule things
+
+A new `nanobot-cron` crate holds the job store, the schedules and the
+runner. The on-disk format is upstream's `jobs.json`, field for field, so a
+store written by either implementation is readable by the other.
+
+Three kinds of schedule: `at` (once), `every` (an interval), and `cron` (an
+expression, in a named timezone). The cron expressions are implemented here
+rather than taken from a crate — the obvious one changed its API and its time
+library between versions, and a public release should not pull a second time
+library in beside the one it already uses. The day-of-month and day-of-week
+fields follow Vixie cron's rule, which is what `croniter` — and upstream —
+does.
+
+**The agent schedules jobs through a tool**, the way upstream does: "remind me
+every morning at nine" becomes a job. The tool takes `action` (`add`, `list`,
+`remove`) and the schedule to use.
+
+**A job is bound to the chat that created it**, so the reply lands where the
+request came from. The registry is shared by every session, so the binding
+comes from the turn — carried in a task-local, because two sessions running at
+once must not see each other's context.
+
+**A job added while the runner is idle is noticed at once.** The runner polls
+at most once a minute, so without a notification a new job waited for the next
+poll — up to a minute late. The service now wakes the runner when the jobs
+change.
+
+Verified live, through the API:
+
+```
+the agent scheduled a job        -> a job in jobs.json, bound to the session
+the job fired                    -> the turn ran and the reply was delivered
+the run record                   -> status=ok, with the duration
+```
+
+The failure mode is worth naming: a run whose reply has nowhere to go is
+recorded as an *error*, not as a success. A job that appears to have worked
+while its output was dropped is worse than one that visibly failed.
+
+fmt, clippy -D warnings, build clean; 1074 tests pass.
+
 ## 13-12-2026 - `nanobot onboard`: a fresh machine works
 
 `nanobot onboard` writes the config, creates the workspace, and says what is

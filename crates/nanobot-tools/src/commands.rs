@@ -28,6 +28,8 @@ pub enum Command {
     Compact,
     /// Manage the pairing codes: `list`, `approve`, `deny`, `revoke`.
     Pairing,
+    /// List the scheduled jobs.
+    Cron,
 }
 
 /// Parses a leading slash command.
@@ -53,6 +55,7 @@ pub fn parse(content: &str) -> Option<Command> {
         "history" => Some(Command::History),
         "compact" => Some(Command::Compact),
         "pairing" => Some(Command::Pairing),
+        "cron" | "jobs" => Some(Command::Cron),
         _ => None,
     }
 }
@@ -72,6 +75,7 @@ pub fn help_text() -> String {
         "/history — recent turns in this session",
         "/compact — fold this session into a summary",
         "/pairing — list, approve, deny or revoke a pairing code",
+        "/cron — list the scheduled jobs",
         "/stop — cancel the turn in progress",
         "",
         "Anything else goes to the agent.",
@@ -156,7 +160,7 @@ pub fn run(
             Some(history_text(&entries))
         }
         // Handled elsewhere, or not here.
-        Command::Compact | Command::Stop | Command::Pairing => None,
+        Command::Compact | Command::Stop | Command::Pairing | Command::Cron => None,
     }
 }
 
@@ -331,7 +335,9 @@ mod tests {
             std::path::Path::new("/work"),
         )
         .expect("a reply");
-        for command in ["/help", "/status", "/new", "/history", "/compact", "/stop"] {
+        for command in [
+            "/help", "/status", "/new", "/history", "/compact", "/stop", "/pairing", "/cron",
+        ] {
             assert!(
                 reply.contains(command),
                 "{command} missing from the help text"
@@ -360,7 +366,6 @@ mod tests {
             );
         }
     }
-
     #[test]
     fn every_command_is_recognised_and_nothing_else_is() {
         for (text, want) in [
@@ -373,6 +378,9 @@ mod tests {
             ("/cancel", Command::Stop),
             ("/history", Command::History),
             ("/compact", Command::Compact),
+            ("/pairing", Command::Pairing),
+            ("/cron", Command::Cron),
+            ("/jobs", Command::Cron),
         ] {
             assert_eq!(parse(text), Some(want), "{text}");
         }
@@ -400,6 +408,12 @@ mod tests {
         ] {
             assert_eq!(parse(text), None, "{text:?} should not parse");
         }
+    }
+
+    #[test]
+    fn the_cron_command_is_recognised() {
+        assert_eq!(parse("/cron"), Some(Command::Cron));
+        assert_eq!(parse("/jobs"), Some(Command::Cron));
     }
 
     #[test]
