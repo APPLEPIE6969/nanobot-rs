@@ -23,6 +23,7 @@ nanobot-skills.workspace = true
 nanobot-memory.workspace = true
 nanobot-mcp.workspace = true
 nanobot-subagent.workspace = true
+nanobot-channel-discord.workspace = true
 nanobot-api.workspace = true
 serde_json.workspace = true
 clap.workspace = true

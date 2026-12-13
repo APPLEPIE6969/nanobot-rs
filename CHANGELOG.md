@@ -184,6 +184,42 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 13-12-2026 - Discord, and a bug a second channel exposed
+
+A new `nanobot-channel-discord` crate. Discord is two protocols: a Gateway
+WebSocket that delivers events, and a REST API that sends messages. The
+Gateway is the awkward half — it needs an identify, a heartbeat, and a
+reconnect loop — and getting it wrong looks like a channel that silently
+never receives anything.
+
+Ported from `open-vibe/nanobot-rs`, credited in `NOTICE.md`, and adapted to
+this port's bus, pairing store and shutdown handling. The allow-list follows
+the same rule as Telegram: **an empty list allows nobody**, and a paired
+sender is allowed.
+
+**A second channel exposed a bug in the first.** The outbound bus is a
+broadcast: every channel sees every reply. The Telegram channel sent anything
+it received, so a reply meant for Discord would have been posted to Telegram,
+in Discord's chat id. It was invisible while there was one channel, and it
+would have been a cross-channel leak the moment there were two. Both channels
+now filter on the target channel, and there is a test for it.
+
+Verified live, with a deliberately wrong token:
+
+```
+  telegram: connected as @nanobot_rust_bot
+  discord: not started (discord transport error: the discord token was refused)
+```
+
+The channel fails loudly and the gateway keeps running. Idle RSS with both
+channels configured: **14.1 MB** (budget: under 40 MB).
+
+**Not verified:** against a live Discord server. No bot token is configured
+here, so the Gateway handshake and the message round trip have not been
+exercised against the real service.
+
+fmt, clippy -D warnings, build clean; 1179 tests pass.
+
 ## 13-12-2026 - Subagents: the agent can hand a task to a nested agent
 
 A new `nanobot-subagent` crate. The agent gets a `spawn` tool: it hands over

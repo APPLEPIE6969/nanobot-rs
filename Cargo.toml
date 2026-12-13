@@ -13,6 +13,7 @@ members = [
     "crates/nanobot-memory",
     "crates/nanobot-mcp",
     "crates/nanobot-subagent",
+    "crates/nanobot-channel-discord",
     "crates/nanobot-api",
     "crates/nanobot-cli",
 ]
@@ -39,6 +40,7 @@ nanobot-skills = { path = "crates/nanobot-skills" }
 nanobot-memory = { path = "crates/nanobot-memory" }
 nanobot-mcp = { path = "crates/nanobot-mcp" }
 nanobot-subagent = { path = "crates/nanobot-subagent" }
+nanobot-channel-discord = { path = "crates/nanobot-channel-discord" }
 nanobot-api = { path = "crates/nanobot-api" }
 
 # Async
@@ -58,6 +60,13 @@ reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
 ] }
 eventsource-stream = "0.2"
+
+# WebSocket, for the Discord Gateway.
+tokio-tungstenite = { version = "0.24", default-features = false, features = [
+    "connect",
+    "handshake",
+    "rustls-tls-webpki-roots",
+] }
 
 # Serde
 serde = { version = "1.0", features = ["derive"] }

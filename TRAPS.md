@@ -454,6 +454,25 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### One channel hides a bug that a second channel exposes
+
+The outbound bus is a broadcast: every channel subscribes to it and sees
+every reply. The Telegram channel sent anything it received, because with one
+channel there was nothing to send it *except* Telegram's own replies.
+
+Adding Discord made the bug visible in one line: a reply meant for Discord
+would have been posted to Telegram, in Discord's chat id. It would have
+looked like Telegram answering a conversation it was not part of.
+
+The fix is a filter on the target channel, in every channel. The lesson is
+not about the filter: it is that "there is only one of these today" is the
+condition under which a missing check looks like working code. A rule that
+only holds because there is one instance is not a rule.
+
+Generalisable: when a component receives a broadcast, ask what would happen
+with a second subscriber. If the answer is "the wrong thing", the check is
+missing, and the second subscriber is what finds it.
+
 ### A job added while the runner is idle waits for the next poll
 
 The cron runner woke when the next job was due, and polled once a minute when

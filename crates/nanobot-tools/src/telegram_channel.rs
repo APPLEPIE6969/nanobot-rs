@@ -157,6 +157,15 @@ impl TelegramConfig {
     }
 }
 
+/// Whether an outbound message belongs to this channel.
+///
+/// The outbound bus is a broadcast: every channel sees every reply. Without
+/// this filter, a reply meant for Discord would be posted to Telegram, in
+/// Discord's chat id.
+pub fn is_for_this_channel(message: &OutboundMessage) -> bool {
+    message.channel == "telegram"
+}
+
 /// The running channel.
 pub struct TelegramChannel {
     config: TelegramConfig,
@@ -341,6 +350,11 @@ impl TelegramChannel {
     /// new message. Posting per delta turns one answer into a dozen; the stream
     /// id is what ties the edits to the original.
     async fn send(&self, message: &OutboundMessage, live: &mut LiveStreams) {
+        // The outbound bus carries every channel's traffic. A reply meant for
+        // Discord must not be posted to Telegram.
+        if !is_for_this_channel(message) {
+            return;
+        }
         // An empty reply is silence on the user's screen; better to say nothing
         // than to post a blank bubble.
         if message.content.trim().is_empty() {
@@ -634,6 +648,17 @@ mod tests {
             err.to_string().contains("no telegram bot token"),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn a_reply_for_another_channel_is_not_ours() {
+        // The outbound bus is a broadcast: every channel sees every reply.
+        // Without the filter, a reply meant for Discord would be posted to
+        // Telegram, in Discord's chat id.
+        let ours = OutboundMessage::text("telegram", "42", "hello");
+        assert!(is_for_this_channel(&ours));
+        let theirs = OutboundMessage::text("discord", "42", "hello");
+        assert!(!is_for_this_channel(&theirs));
     }
 
     #[test]

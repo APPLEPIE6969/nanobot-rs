@@ -87,6 +87,27 @@ markers, and its validator ignores `additionalProperties`, union types,
 `nullable`, and `minItems`/`maxItems`. `Tool` and the schema validation here are
 ported from nanobot's `tools/base.py` instead.
 
+### Derived work: the Discord channel
+
+One crate here **was** written by reading open-vibe's `src/channels/discord.rs`
+and re-implementing it:
+
+- `crates/nanobot-channel-discord/src/lib.rs`
+
+The Discord Gateway protocol is the contract with Discord, not with open-vibe:
+the identify payload, the heartbeat interval, the reconnect behaviour and the
+`429` retry are Discord's, and the reference gets them right. The structure —
+a Gateway WebSocket for inbound events, the REST API for replies, a typing
+indicator task per channel — follows the reference.
+
+It is not a copy: the allow-list follows this port's rule that **an empty
+list allows nobody** (the reference allows everyone), pairing goes through
+this port's `PairingStore` rather than a module-level global, the channel
+takes an `InboundSink` instead of publishing to a bus it owns, the outbound
+bus is filtered by target channel, the attachment download is asynchronous
+rather than blocking the runtime, and the channel is its own crate rather
+than a module in a single crate.
+
 ### A note on how far that comparison goes
 
 A line-level comparison cannot distinguish "written independently" from "read the
