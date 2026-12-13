@@ -185,7 +185,6 @@ first is a different policy, applied at a moment the caller cannot see.
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
 ## 14-12-2026 - The background gateway: `--background`, `stop`, `restart`
-
 The gateway can now run as a detached process, and be stopped and restarted
 without finding its pid.
 
@@ -217,6 +216,10 @@ nanobot restart                -> "restarted in the background (pid 34260)"
 ```
 
 fmt, clippy -D warnings, build clean; 1202 tests pass.
+
+The Unix branch of the stop path did not compile — Rust 2024 requires an
+`extern` block to be `unsafe`, and the branch is not compiled on Windows. It
+was caught by the Linux CI runner, and the fix is in `TRAPS.md`.
 
 ## 13-12-2026 - The shell tool, and the environment it does not get
 

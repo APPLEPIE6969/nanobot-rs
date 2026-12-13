@@ -502,6 +502,31 @@ The delta after it is the unprocessed part and must survive.
 
 ## Process
 
+### A `#[cfg(unix)]` branch that never compiles on the development machine
+
+The background gateway stops a process differently on each platform: a console
+control event on Windows, a signal on Unix. The Unix branch called `kill(2)`
+through a hand-written `extern "C"` block.
+
+Rust 2024 requires the `extern` block itself to be `unsafe`:
+
+```rust
+extern "C" { fn kill(pid: i32, sig: i32) -> i32; }   // does not compile
+unsafe extern "C" { fn kill(pid: i32, sig: i32) -> i32; }   // does
+```
+
+On Windows — the development machine — that branch is not compiled at all,
+so `cargo build`, `cargo clippy` and `cargo test` were all green. The failure
+appeared on the Linux CI runner, and on five jobs at once.
+
+This is the same shape as the machine-path check that matched its own
+explanation: a check that can only run on one platform is a check that has
+not been run.
+
+Generalisable: a platform-specific branch needs a platform-specific build.
+`cargo check --target x86_64-unknown-linux-gnu` on the development machine
+costs nothing and catches the whole class.
+
 ### A pid is not an identity
 
 The background gateway records its pid in a state file so that `nanobot stop`

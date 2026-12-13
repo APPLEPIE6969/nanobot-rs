@@ -420,7 +420,8 @@ fn detach(command: &mut std::process::Command) {
 /// the same on every Unix this port runs on.
 #[cfg(unix)]
 unsafe fn libc_kill(pid: i32, signal: i32) -> i32 {
-    extern "C" {
+    // Rust 2024 requires the `extern` block itself to be unsafe.
+    unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
     kill(pid, signal)
