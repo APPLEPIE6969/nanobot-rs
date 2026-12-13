@@ -342,14 +342,20 @@ outrank it for *observable* behaviour:
    than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 4. ~~**Message coalescing**~~ -- **done**. A 400 ms window, merged per session,
    never across a command or a chat boundary.
-5. Skills, pairing, cron, triggers, security policy, the API server.
-6. **Line coverage to 100%.** Currently 96.2% line / 96.3% region. Deferred
-   rather than forced, because a test that asserts nothing is worse than an
-   uncovered line. The structural hold-outs are `tracing` field expressions
-   (not evaluated without a subscriber), assert-message arguments (only
-   evaluated on failure), and environment reads (writing the environment is
-   `unsafe` in Rust 2024 and deadlocks a parallel runner). Everything else is
-   ordinary work.
+5. Skills, cron, triggers, Dream, subagents, MCP, the WebUI and the TUI.
+   Pairing, the security policy and the API server are done.
+6. **Line coverage to 100%.** Currently 92.1% line / 92.5% region, down from
+   96.2% before this session's new crates. The gap is almost entirely code
+   that needs a live network or a live provider: the DuckDuckGo scrape, the
+   search-provider request paths, and the DNS branches of the SSRF guard. The
+   parts that can be tested without a network have been — the web tools run
+   against a local HTTP server, and the search providers' responses are parsed
+   and formatted. Deferred rather than forced, because a test that asserts
+   nothing is worse than an uncovered line. The structural hold-outs are
+   `tracing` field expressions (not evaluated without a subscriber), assert-
+   message arguments (only evaluated on failure), and environment reads
+   (writing the environment is `unsafe` in Rust 2024 and deadlocks a parallel
+   runner). Everything else is ordinary work.
 
 Skills deliberately sit below the system prompt: they are prompt content, and
 building them first means building them twice.
