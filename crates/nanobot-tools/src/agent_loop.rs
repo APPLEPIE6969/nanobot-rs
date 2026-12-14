@@ -216,6 +216,25 @@ impl AgentLoop {
         &self.config.model
     }
 
+    /// The conversations this instance holds, most recent first.
+    ///
+    /// The WebUI lists them. The list is read from disk, so a conversation
+    /// from a previous run is still there.
+    pub fn sessions(&self, limit: usize) -> Vec<String> {
+        self.store.recent_keys(limit)
+    }
+
+    /// The messages of one conversation, oldest first.
+    ///
+    /// The WebUI shows them. The window is bounded by the loop's own history
+    /// limit, so a long conversation shows its recent turns rather than all
+    /// of them.
+    pub fn messages(&self, key: &str) -> Vec<nanobot_bus::TranscriptEntry> {
+        self.store
+            .replay(key, self.config.history_messages)
+            .unwrap_or_default()
+    }
+
     /// The provider this loop talks to.
     ///
     /// Exposed for the things that need a model call *outside* a turn — the

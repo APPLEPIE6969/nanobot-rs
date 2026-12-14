@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nanobot</title>
+<style>
+  :root {
+    --bg: #12131a;
+    --panel: #1a1c25;
+    --line: #2a2d3a;
+    --text: #e6e7ee;
+    --muted: #9aa0b4;
+    --accent: #7aa2f7;
+    --mine: #1f2a44;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex;
+    background: var(--bg); color: var(--text);
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #sessions {
+    width: 260px; flex: none; background: var(--panel);
+    border-right: 1px solid var(--line); display: flex; flex-direction: column;
+  }
+  #sessions header { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  #sessions h1 { margin: 0; font-size: 15px; letter-spacing: .02em; }
+  #sessions p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  #session-list { flex: 1; overflow-y: auto; padding: 8px; }
+  .session {
+    padding: 8px 10px; border-radius: 7px; cursor: pointer;
+    font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; margin-bottom: 2px;
+  }
+  .session:hover { background: #232635; color: var(--text); }
+  .session.active { background: #262b3d; color: var(--text); }
+  #main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #messages { flex: 1; overflow-y: auto; padding: 24px 28px; }
+  .msg { max-width: 760px; margin: 0 auto 18px; }
+  .msg .who { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 4px; }
+  .msg .body { white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user .body { background: var(--mine); padding: 10px 13px; border-radius: 10px; }
+  .msg.tool .body { color: var(--muted); font-size: 13px; font-style: italic; }
+  #composer { border-top: 1px solid var(--line); padding: 14px 28px 18px; }
+  #composer form { max-width: 760px; margin: 0 auto; display: flex; gap: 10px; }
+  #text {
+    flex: 1; resize: none; height: 46px; padding: 12px 14px; border-radius: 9px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+    font: inherit; outline: none;
+  }
+  #text:focus { border-color: var(--accent); }
+  button {
+    padding: 0 18px; border: 0; border-radius: 9px; background: var(--accent);
+    color: #10131c; font: 600 14px inherit; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { max-width: 760px; margin: 6px auto 0; font-size: 12px; color: var(--muted); min-height: 18px; }
+  @media (max-width: 640px) {
+    #sessions { width: 180px; }
+  }
+</style>
+</head>
+<body>
+<div id="sessions">
+  <header>
+    <h1>nanobot</h1>
+    <p id="model">loading…</p>
+  </header>
+  <div id="session-list"></div>
+</div>
+<div id="main">
+  <div id="messages"></div>
+  <div id="composer">
+    <form id="chat-form">
+      <textarea id="text" placeholder="Ask something. Enter sends, Shift+Enter starts a line."></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+    <div id="status"></div>
+  </div>
+</div>
+<script>
+(function () {
+  const KEY = "nanobot.webui.session";
+  let session = localStorage.getItem(KEY) || ("web-" + Date.now().toString(36));
+  localStorage.setItem(KEY, session);
+
+  const messages = document.getElementById("messages");
+  const list = document.getElementById("session-list");
+  const status = document.getElementById("status");
+  const text = document.getElementById("text");
+  const send = document.getElementById("send");
+  const model = document.getElementById("model");
+
+  async function api(path, options) {
+    const response = await fetch(path, options);
+    if (!response.ok) {
+      throw new Error(await response.text());
+    }
+    return response;
+  }
+
+  async function loadModel() {
+    try {
+      const body = await (await api("/v1/models")).json();
+      model.textContent = body.data[0] ? body.data[0].id : "nanobot";
+    } catch (err) {
+      model.textContent = "nanobot";
+    }
+  }
+
+  async function loadSessions() {
+    try {
+      const body = await (await api("/v1/webui/sessions")).json();
+      list.innerHTML = "";
+      for (const item of body.sessions) {
+        const row = document.createElement("div");
+        row.className = "session" + (item.key === session ? " active" : "");
+        row.textContent = item.title || item.key;
+        row.title = item.key;
+        row.onclick = function () {
+          session = item.key;
+          localStorage.setItem(KEY, session);
+          loadSessions();
+          loadMessages();
+        };
+        list.appendChild(row);
+      }
+    } catch (err) {
+      status.textContent = "could not load the sessions: " + err.message;
+    }
+  }
+
+  function bubble(who, body, kind) {
+    const wrap = document.createElement("div");
+    wrap.className = "msg " + (kind || who);
+    const label = document.createElement("div");
+    label.className = "who";
+    label.textContent = who;
+    const content = document.createElement("div");
+    content.className = "body";
+    content.textContent = body;
+    wrap.appendChild(label);
+    wrap.appendChild(content);
+    messages.appendChild(wrap);
+    messages.scrollTop = messages.scrollHeight;
+    return content;
+  }
+
+  async function loadMessages() {
+    messages.innerHTML = "";
+    try {
+      const body = await (await api("/v1/webui/session?key=" + encodeURIComponent(session))).json();
+      for (const item of body.messages) {
+        bubble(item.role, item.content, item.role === "tool" ? "tool" : item.role);
+      }
+    } catch (err) {
+      status.textContent = "could not load the conversation: " + err.message;
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    const prompt = text.value.trim();
+    if (!prompt) return;
+    text.value = "";
+    send.disabled = true;
+    status.textContent = "thinking…";
+    bubble("you", prompt, "user");
+    const answer = bubble("nanobot", "", "assistant");
+
+    try {
+      const response = await api("/v1/webui/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: session, message: prompt })
+      });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let index;
+        while ((index = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, index);
+          buffer = buffer.slice(index + 2);
+          if (!frame.startsWith("data: ")) continue;
+          const payload = JSON.parse(frame.slice(6));
+          if (payload.type === "delta") {
+            answer.textContent += payload.text;
+            messages.scrollTop = messages.scrollHeight;
+          } else if (payload.type === "error") {
+            answer.textContent = payload.message;
+          }
+        }
+      }
+      status.textContent = "";
+    } catch (err) {
+      answer.textContent = "the request failed: " + err.message;
+      status.textContent = "";
+    } finally {
+      send.disabled = false;
+      text.focus();
+      loadSessions();
+    }
+  }
+
+  document.getElementById("chat-form").onsubmit = submit;
+  text.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      document.getElementById("chat-form").requestSubmit();
+    }
+  });
+
+  loadModel();
+  loadSessions();
+  loadMessages();
+})();
+</script>
+</body>
+</html>

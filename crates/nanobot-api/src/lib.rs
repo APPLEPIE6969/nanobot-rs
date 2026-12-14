@@ -29,6 +29,7 @@ use nanobot_tools::AgentLoop;
 
 pub mod media;
 pub mod responses;
+pub mod webui;
 pub mod wire;
 
 pub use media::{MediaError, save_base64_data_url, save_upload};
@@ -127,6 +128,7 @@ pub async fn serve_in(
             "/v1/responses",
             post(responses).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
+        .merge(webui::routes())
         .with_state(state);
 
     let address = format!("{}:{}", config.host, config.port);
@@ -135,6 +137,7 @@ pub async fn serve_in(
         .map_err(|err| ApiError::Startup(format!("could not bind {address}: {err}")))?;
 
     eprintln!("nanobot API listening on http://{address}");
+    eprintln!("  web interface: http://{address}/");
     if exposed {
         eprintln!("  authentication required");
     } else {

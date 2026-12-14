@@ -184,6 +184,38 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 14-12-2026 - The web interface: a browser window on the agent
+
+A single page, served by the API server, that talks to the same agent loop
+every other door does. It is deliberately small: one HTML file with no build
+step, no framework and no assets to keep in sync, and it is embedded in the
+binary — a web interface that reads a file from disk is one that is missing
+after an upgrade.
+
+What it does:
+
+- Lists the conversations on disk, so a conversation from a previous run is
+  still there.
+- Shows one conversation's messages.
+- Sends a message and streams the reply.
+
+`http://127.0.0.1:8900/` when the API is running.
+
+Verified live:
+
+```
+GET  /                        -> 200, the page
+GET  /v1/webui/sessions       -> the conversations
+POST /v1/webui/chat           -> "data: {type: delta, text: WEB}" ...
+GET  /v1/webui/session?key=.. -> the conversation, with the reply in it
+```
+
+**Not done:** everything upstream's WebUI does. There are no topics, no pane
+layouts, no per-turn workspace switching, no apps catalogue, no inline diffs.
+This is the floor rather than the ceiling, and `GAPS.md` says so.
+
+fmt, clippy -D warnings, build clean; 1212 tests pass.
+
 ## 14-12-2026 - Voice messages: a voice note is a file the model cannot read
 
 The Telegram channel now transcribes a voice note before the agent sees it.

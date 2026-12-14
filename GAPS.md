@@ -101,6 +101,14 @@ Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
 
 ## Not started at all
 
+- ~~**WebUI**~~ — **mostly done**: a single page served by the API server at
+  `/`. The conversations on disk, one conversation's messages, and a chat box
+  whose reply streams. One HTML file, embedded in the binary, no build step.
+  Not done: upstream's topics, temporary chats, four-conversation groups and
+  pane layouts, reasoning and tool-call inspection, inline diffs, the
+  per-round context indicator, the workspace access modes, the model
+  switcher, Settings, Apps, Skills, Tasks, Calendar, and LAN gating.
+
 - ~~**Compaction**~~ — **done**, both halves. The checkpoint is a sidecar rather
   than an in-band flag, because append-only cannot hold a mid-file checkpoint.
 - ~~**Message coalescing**~~ — **done**. A burst yields one reply.

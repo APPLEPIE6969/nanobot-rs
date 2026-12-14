@@ -227,6 +227,15 @@ would make this an open proxy into whatever the server can reach.
 `POST /v1/responses` is there too, for clients written against the Responses
 API rather than Chat Completions.
 
+### The web interface
+
+Open `http://127.0.0.1:8900/` and you get a browser window on the agent:
+the conversations on disk, one conversation's messages, and a chat box whose
+reply streams as it is written.
+
+One HTML file, embedded in the binary. No build step, no framework, nothing
+to keep in sync — and nothing to go missing after an upgrade.
+
 ### The heartbeat
 
 Put periodic checks in `HEARTBEAT.md`, under `## Active Tasks`:
@@ -336,6 +345,8 @@ addresses all of them, not five replies.
   `POST /v1/responses` (both streaming and not), `GET /v1/models`,
   `GET /health`, bearer auth, `session_id` isolation, and uploads as base64
   `data:` URLs or `multipart/form-data`.
+- **A web interface** — open `http://127.0.0.1:8900/` and talk to the agent
+  in a browser. The conversations on disk, and a reply that streams.
 - **Tools** — `read_file`, `list_dir`, `write_file`, `edit_file`, `exec`,
   `web_fetch`, `web_search`, with adjacent-call batching and schema
   validation matching upstream's `cast_params`.
@@ -367,7 +378,7 @@ addresses all of them, not five replies.
 ## What does not
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
-of the tools, all channels but Telegram, Discord and Slack, no web UI, no
+of the tools, all channels but Telegram, Discord and Slack, the full WebUI, no
 plugins.
 ---
 
