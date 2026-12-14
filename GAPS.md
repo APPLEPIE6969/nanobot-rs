@@ -1,44 +1,49 @@
 # Gap analysis vs upstream `HKUDS/nanobot` v0.3.5
 
 Derived from reading the upstream package layout and file sizes, not from
-guessing. Recorded `11-10-2026`, against commit `18408f1`.
+guessing. First recorded `11-10-2026` against commit `18408f1`; updated
+`14-12-2026` against `20c4684`.
 
 This is the honest picture of what this port is and is not. It exists so the
 next session does not have to rediscover the shape of the remaining work, and
-so nobody reads "Phase C done" as "the port is nearly finished".
+so nobody reads "Phase D done" as "the port is nearly finished".
 
 ## Scale
 
 Upstream is roughly **45,000 lines of Python** across 22 subpackages. This port
-is roughly **5,400 lines of Rust** across 6 crates. The ratio is not a quality
-judgement — Rust is denser and we have not ported the WebUI — but it does mean
-the port is early. Phases A–C and most of D represent a small fraction of
-upstream's total surface.
+is roughly **16,000 lines of Rust** across 18 crates. The ratio is not a
+quality judgement — Rust is denser — but it does mean the port is partial.
+Phases A–D are done, E–J are mostly done, and K has not started.
 
 | Upstream subpackage | Lines | Status here |
 |---|---|---|
-| `webui/` | 18,448 | not started |
+| `webui/` | 18,448 | mostly done: one page, no topics or pane layouts |
 | `utils/` | 3,703 | partial (`path`, basic logging) |
-| `channels/` | 2,530 + 17 implementations | Telegram only |
-| `agent/tools/` | ~11,000 | 5 tools of ~28 |
-| `command/` | 1,126 | 6 of 19 commands |
-| `onboard` (cli) | 1,768 | not started |
-| `cron/` | 1,204 | not started |
-| `triggers/` | 852 | not started |
-| `security/` | 748 | not started |
-| `api/` | 490 | `serve` done; uploads and `/v1/responses` not |
-| `skills/`, `templates/` | — | not started |
-| `pairing/` | 309 | not started |
+| `channels/` | 2,530 + 17 implementations | Telegram, Discord and Slack |
+| `agent/tools/` | ~11,000 | 9 tools of ~28, plus MCP's |
+| `command/` | 1,126 | 8 of 19 commands |
+| `onboard` (cli) | 1,768 | done |
+| `cron/` | 1,204 | done |
+| `triggers/` | 852 | done |
+| `security/` | 748 | mostly done: the SSRF guard and the workspace policy |
+| `api/` | 490 | done: chat, responses, uploads, the web interface |
+| `skills/`, `templates/` | — | mostly done: 7 built-ins, no marketplace |
+| `pairing/` | 309 | done |
 | `llm_usage/` | 621 | partial (types only, no store) |
 | `sdk/` | 573 | not started |
-| `audio/` | 263 | not started |
+| `audio/` | 263 | done |
 | `web/` | — | not started |
 
-## Tools: 7 of ~28
+## Tools: 9 of ~28
 
-**Implemented:** `read_file`, `list_dir`, `write_file`, `edit_file`, plus
-`web_fetch` and `web_search`, and the `Tool` trait, registry and batch
+**Implemented:** `read_file`, `list_dir`, `write_file`, `edit_file`, `exec`,
+plus `web_fetch` and `web_search`, and the `Tool` trait, registry and batch
 executor.
+
+**The shell tool is done, with a deliberate divergence.** The command runs in
+the workspace, with a hard timeout and a bounded output, and it gets a
+*minimal* environment: the provider's credentials are not in it. Not done: the
+persistent exec sessions, and the system sandbox.
 
 **The web tools are done, with a deliberate divergence.** `web_fetch` extracts
 text locally rather than forwarding the URL to the Jina Reader, because
@@ -164,12 +169,15 @@ Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
   spawn a subagent. Not done: the per-channel display of a running
   subagent.
 
-## Slash commands: 6 of 19
+## Slash commands: 8 of 19
 
 **The cheapest subset is done and verified live**: `/help`, `/status`, `/new`,
-`/stop`, `/history`, `/compact`. `/start` is an alias of `/help`, `/reset` of
-`/new`, and `/cancel` of `/stop`, matching Telegram clients that send `/start`
-automatically.
+`/stop`, `/history`, `/compact`, `/pairing` and `/cron`. `/start` is an alias of
+`/help`, `/reset` of `/new`, and `/cancel` of `/stop`, matching Telegram clients
+that send `/start` automatically.
+
+**Also done**, and verified live: `/dream` (a consolidation run) and
+`/trigger` (run a stored prompt by name).
 
 A `/command` that is not in that set is still handed to the model, which will
 answer it as a question. That is deliberate rather than a gap: `/usr/bin/env is on
@@ -191,10 +199,10 @@ Upstream registers these in `nanobot/command/builtin.py`:
 | `/compact` | Compact the current session without resetting it — **done** |
 | `/history` | Last N messages of the session (default 10, max 50) — **done** |
 | `/goal` | Mark this turn as an explicit sustained-goal request |
-| `/dream` | Manually trigger a Dream consolidation run |
+| `/dream` | Manually trigger a Dream consolidation run — **done** |
 | `/skill` | List enabled skills (name and description) |
-| `/trigger` | Create a local trigger bound to the session |
-| `/pairing` | List, approve, deny or revoke pairing requests |
+| `/trigger` | Run a stored prompt by name — **done** |
+| `/pairing` | List, approve, deny or revoke pairing requests — **done** |
 | `/dream_prompt` | Show or set workspace Dream memory instructions |
 | `/evaluator_prompt` | Show or set the heartbeat evaluator prompt |
 | `/dream_log` | Show what the last Dream changed |
@@ -206,9 +214,9 @@ Notes that matter for design:
 
 - `/model` is the cheapest of the remainder: it only reports state, and switching
   would mean rebuilding the provider behind the loop. `/restart` needs process
-  supervision. The `/dream*`, `/skill`, `/trigger` and `/pairing` families each
-  need a subsystem that does not exist yet -- they are blocked on the subsystem,
-  not on their parsing.
+  supervision. The `/dream*` and `/skill` families need a subsystem that is
+  partly there — the memory and the skills loader exist — but the commands that
+  *set* them do not.
 - `builtin_command_starts_agent_turn(text)` exists upstream to distinguish
   commands that *should* start a model turn from ones that only reply locally.
   That distinction is worth porting with the router; today every command replies
@@ -243,7 +251,7 @@ Upstream builds prompts in `nanobot/utils/prompt_templates.py` and
 the end: it changes every response, and it is the thing a user would notice
 most.
 
-## Skills: not started
+## Skills: mostly done
 
 Upstream's model is a `SKILL.md` file per skill — YAML frontmatter delimited by
 `---`, then markdown that "teaches the agent how to use" something.
@@ -251,20 +259,30 @@ Upstream's model is a `SKILL.md` file per skill — YAML frontmatter delimited b
 skills API (210 lines) and a marketplace (836 lines); a `skill-creator` skill
 ships scripts to scaffold and package new ones.
 
-Nothing equivalent exists here. `/skill` is blocked on this.
+**Done here:** a `nanobot-skills` crate that discovers `SKILL.md` files from
+the workspace's `skills` directory, parses the frontmatter, and makes them
+available through the prompt's summary and a `skill` tool. The disclosure is
+*progressive*: the prompt carries the name, description and path, and the
+agent reads the body with the tool when it decides a skill applies. A message
+can name a skill with `$skill-name`. Seven built-in skills ship in the binary.
 
-Worth deciding early: skills are prompt content, so they depend on the system
-prompt work above. Building skills before prompts would mean building them
-twice.
+Not done: the `/skill` command, the WebUI's skills API, and the marketplace.
 
-## Dream and memory: not started
+## Dream and memory: mostly done
 
 Upstream has `Dream` — scheduled consolidation into long-term memory files,
 with git-backed history (`/dream_log`, `/dream_restore`,
 `utils/gitstore.py`). `llm_usage/` (621 lines) tracks token spend separately.
 
+**Done here:** a `nanobot-memory` crate with `MEMORY.md`, an append-only
+`history.jsonl`, and a consolidation cursor. `/dream` rewrites the memory from
+the events since the last consolidation — a rewrite, not an append — and
+snapshots the old one first, so a bad rewrite can be undone. Not done: the
+git-backed version history (the snapshots are files here), the scheduled dream
+job, and the `/dream_log` and `/dream_restore` commands.
+
 Compaction (in-window, bounded replay) and Dream (across-sessions, durable
-memory) are related but distinct, and this port has neither.
+memory) are related but distinct, and this port has both.
 
 ---
 
@@ -280,16 +298,25 @@ memory) are related but distinct, and this port has neither.
   latches off on capability errors. We gate on tables to preserve streaming.
   `editMessageText` may accept `rich_message`, and `sendRichMessageDraft`
   exists for rich streaming — neither is used here.
-- **No `nanobot-sessions`/subagent crates yet.** Upstream's tool list implies
-  spawned subagents; ours has no equivalent.
+- **The shell gets a minimal environment.** Upstream passes the environment
+  through, with an `allowedEnvKeys` opt-in. Here the environment is *replaced*:
+  the provider's credentials are not in it unless they are named. The cost is
+  that a command needing a credential has to be told which one it may see.
+- **rmcp's own `reqwest` feature is off.** rmcp depends on `reqwest` 0.13 and
+  this workspace is on 0.12; enabling it would mean two TLS root stores, about
+  six megabytes resident. The HTTP transport is driven by our client instead.
 
 ## Blocking items
 
 - **Anthropic and AWS credentials are absent.** Those adapters have never been
   verified against a real service. Bedrock streaming passes against botocore
   goldens only.
-- **RSS is measured only at idle** (12.7–12.8 MB). The <40 MB idle and
-  <120 MB active budgets have never been measured under load.
+- **Discord and Slack bot tokens are absent.** Both channels are code-complete
+  and their startup path is verified, but neither has run against its live
+  service.
+- **RSS is measured only at idle** (14.0 MB with three channels configured).
+  The <40 MB idle and <120 MB active budgets have never been measured under
+  load.
 - **Streaming has been confirmed visually but not under load** — one message at a
   time, 700 ms throttle unmeasured against Telegram's per-chat edit limit.
 - **`nanobot-tools` is one crate** holding tools, the agent loop, the gateway
