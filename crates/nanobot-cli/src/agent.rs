@@ -172,6 +172,12 @@ impl AgentOutcome {
 /// so giving each run its own key would persist a transcript nothing reads.
 pub const ONESHOT_SESSION_KEY: &str = "cli:oneshot";
 
+/// The session key the interactive conversation uses.
+///
+/// Fixed, so the conversation carries across turns *and* across processes:
+/// the next `nanobot` picks up where this one stopped.
+pub const INTERACTIVE_SESSION_KEY: &str = "cli:interactive";
+
 /// How many past entries are replayed into context.
 ///
 /// Bounded because this is a full-history read on every one-shot invocation, and
@@ -218,10 +224,32 @@ pub async fn run_once(
     prompt: &str,
     output: &mut Output,
 ) -> Result<AgentOutcome, ProviderError> {
-    // One path for both output modes. The CLI previously built the spec, replayed
-    // history, ran the runner and persisted the transcript itself, in two copies
-    // that had already drifted -- only the buffered branch persisted the reply.
-    // The loop owns all of it; the CLI only chooses how to render.
+    let (provider_name, agent_loop) = build_loop(config, config_path)?;
+
+    let inbound = InboundMessage {
+        channel: "cli".into(),
+        sender_id: "local".into(),
+        chat_id: "oneshot".into(),
+        content: prompt.to_string(),
+        media: Vec::new(),
+        metadata: Default::default(),
+        // Fixed so every one-shot run shares a conversation. A per-invocation
+        // key would persist a transcript nothing ever reads back.
+        session_key_override: Some(ONESHOT_SESSION_KEY.to_string()),
+        require_existing_session: false,
+    };
+    run_turn(&provider_name, &agent_loop, inbound, output).await
+}
+
+/// Builds the agent loop and the provider behind it.
+///
+/// # Errors
+///
+/// Returns an error when no provider is configured or usable.
+pub fn build_loop(
+    config: &Config,
+    config_path: &std::path::Path,
+) -> Result<(String, AgentLoop), ProviderError> {
     let (provider_name, provider) = nanobot_provider::resolve(config, None)?;
     let media_root = media_dir(config_path);
     let tools = shared_tools(
@@ -243,19 +271,16 @@ pub async fn run_once(
         workspace_root(config),
         vec![media_root],
     );
+    Ok((provider_name, agent_loop))
+}
 
-    let inbound = InboundMessage {
-        channel: "cli".into(),
-        sender_id: "local".into(),
-        chat_id: "oneshot".into(),
-        content: prompt.to_string(),
-        media: Vec::new(),
-        metadata: Default::default(),
-        // Fixed so every one-shot run shares a conversation. A per-invocation
-        // key would persist a transcript nothing ever reads back.
-        session_key_override: Some(ONESHOT_SESSION_KEY.to_string()),
-        require_existing_session: false,
-    };
+/// Runs one turn and renders it.
+async fn run_turn(
+    provider_name: &str,
+    agent_loop: &AgentLoop,
+    inbound: InboundMessage,
+    output: &mut Output,
+) -> Result<AgentOutcome, ProviderError> {
     match output {
         Output::Buffered => {
             let mut collector = BufferedCollector {
@@ -276,7 +301,7 @@ pub async fn run_once(
                 text: turn.result.content,
                 reasoning: collector.reasoning,
                 usage: turn.result.usage,
-                provider: provider_name,
+                provider: provider_name.to_string(),
                 produced_text,
                 error: turn.result.error,
                 tools_used: turn.result.tools_used,
@@ -305,7 +330,7 @@ pub async fn run_once(
                 output.finish_line();
             }
             Ok(AgentOutcome {
-                provider: provider_name,
+                provider: provider_name.to_string(),
                 produced_text: produced_text || !turn.result.content.trim().is_empty(),
                 error: turn.result.error,
                 tools_used: turn.result.tools_used,
@@ -320,6 +345,70 @@ pub async fn run_once(
 /// The CLI's error path is provider-shaped; a store failure or a refused session
 /// would otherwise have nowhere to go. Provider failures pass through unchanged
 /// so a 401 is never reported as a routing problem.
+/// Runs an interactive conversation on the terminal.
+///
+/// The loop is built **once** and reused, so the conversation carries across
+/// turns: the second question sees the first one's answer. A loop rebuilt per
+/// turn would be a series of unrelated questions.
+///
+/// The session key is fixed, so the conversation survives the process: the
+/// next `nanobot` picks up where this one stopped.
+///
+/// # Errors
+///
+/// Returns an error when no provider is configured or usable.
+pub async fn run_interactive(
+    config: &Config,
+    config_path: &std::path::Path,
+    output: &mut Output,
+) -> Result<(), ProviderError> {
+    let (provider_name, agent_loop) = build_loop(config, config_path)?;
+    eprintln!(
+        "nanobot ({}). Type /exit to leave, /help for the commands.",
+        provider_name
+    );
+
+    use tokio::io::AsyncBufReadExt;
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    loop {
+        eprint!("> ");
+        let _ = std::io::stderr().flush();
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            // End of input: the user pressed Ctrl-D, or the pipe closed.
+            Ok(None) => break,
+            Err(_) => break,
+        };
+        let prompt = line.trim();
+        if prompt.is_empty() {
+            continue;
+        }
+        if matches!(prompt, "/exit" | "/quit" | "exit" | "quit") {
+            break;
+        }
+
+        let inbound = InboundMessage {
+            channel: "cli".into(),
+            sender_id: "local".into(),
+            chat_id: "interactive".into(),
+            content: prompt.to_string(),
+            media: Vec::new(),
+            metadata: Default::default(),
+            // Fixed, so the conversation carries across turns and survives the
+            // process.
+            session_key_override: Some(INTERACTIVE_SESSION_KEY.to_string()),
+            require_existing_session: false,
+        };
+        // A failed turn is reported and the loop continues: the user is still
+        // there, and the next question might be the one that works.
+        if let Err(err) = run_turn(&provider_name, &agent_loop, inbound, output).await {
+            eprintln!("error: {err}");
+        }
+    }
+    Ok(())
+}
+
+/// Why a provider failure passes through unchanged.
 fn provider_error_from(err: LoopError) -> ProviderError {
     match err {
         LoopError::Provider(inner) => inner,

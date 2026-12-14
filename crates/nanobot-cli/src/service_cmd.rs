@@ -25,7 +25,7 @@ use crate::service::{self, ServiceAccount, ServiceInstallOptions};
 const DEFAULT_SERVICE_NAME: &str = "nanobot";
 
 /// Arguments shared by every service subcommand.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct ServiceArgs {
     /// The service name. Overrides `service.name` in the config.
     #[arg(long, global = true, value_name = "NAME")]
@@ -33,7 +33,7 @@ pub struct ServiceArgs {
 }
 
 /// `nanobot service <subcommand>`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum ServiceCommand {
     /// Register the service with the service control manager.
     Install(InstallArgs),
@@ -50,7 +50,7 @@ pub enum ServiceCommand {
 }
 
 /// Arguments for `nanobot service install`.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct InstallArgs {
     /// The executable to run. Defaults to the running `nanobot` binary.
     #[arg(long, value_name = "PATH")]

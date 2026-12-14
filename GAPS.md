@@ -94,7 +94,8 @@ Feishu and websocket are the two largest. The channel reference is
 
 Implemented: `agent`, `gateway`, `serve`, `service`, `onboard`, `status`,
 `sessions`, `channels`, `logs`, `trigger`, `stop`, `restart`, and
-`gateway --background`.
+`gateway --background`. The bare `nanobot` starts an interactive
+conversation.
 
 Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
 `remote`.

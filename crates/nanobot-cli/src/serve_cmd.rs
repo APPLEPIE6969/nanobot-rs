@@ -185,7 +185,7 @@ fn load(cli: &Cli) -> Result<Config, Box<dyn std::error::Error>> {
         config: cli.config.clone(),
         workspace: cli.workspace.clone(),
         verbose: cli.verbose,
-        command: crate::Command::Status,
+        command: Some(crate::Command::Status),
     };
     let (config, _path, _presence, error) = crate::load_runtime_config(&probe);
     if let Some(problem) = error {

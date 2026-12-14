@@ -16,7 +16,7 @@ use nanobot_tools::TriggerStore;
 use crate::Cli;
 
 /// What to do with the triggers.
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum TriggerCommand {
     /// List the stored triggers.
     List,

@@ -184,6 +184,31 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 14-12-2026 - An interactive conversation on the terminal
+
+`nanobot` with no subcommand now starts a conversation instead of printing a
+usage message. So does `nanobot agent` with no `--message`.
+
+The agent loop is built **once** and reused, so the conversation carries
+across turns: the second question sees the first one's answer. A loop rebuilt
+per turn would be a series of unrelated questions. The session key is fixed,
+so the conversation survives the process — the next `nanobot` picks up where
+this one stopped.
+
+A failed turn is reported and the loop continues: the user is still there,
+and the next question might be the one that works.
+
+Verified live:
+
+```
+> Remember this number: 4815162342. Reply with exactly: OK.
+  OK
+> What number did I tell you to remember? Reply with just the number.
+  4815162342
+```
+
+fmt, clippy -D warnings, build clean; 1212 tests pass.
+
 ## 14-12-2026 - The web interface: a browser window on the agent
 
 A single page, served by the API server, that talks to the same agent loop

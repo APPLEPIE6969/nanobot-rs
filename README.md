@@ -168,6 +168,7 @@ Windows), or from `-c <path>`.
 ## Run
 
 ```bash
+nanobot                                          # an interactive conversation
 nanobot agent -m "what's in this directory?"   # one turn, prints the reply
 nanobot gateway                                # long-lived, listens on Telegram
 nanobot gateway --background                   # the same, detached
@@ -179,6 +180,11 @@ nanobot sessions                               # the conversations, most recent 
 nanobot channels                               # which channels are live
 nanobot logs                                   # the tail of the log files
 ```
+
+`nanobot` with no arguments starts a conversation. The loop is built once and
+reused, so the conversation carries across turns — and the session key is
+fixed, so it carries across processes too: the next `nanobot` picks up where
+this one stopped.
 
 The gateway is headless — no TTY, safe under a service manager — and stops on
 Ctrl-C after draining in-flight turns.
@@ -363,6 +369,8 @@ addresses all of them, not five replies.
 - **Memory** — session transcripts, and compaction into checkpoints.
 - **Long-term memory** — the agent learns what stays true and carries it into
   the next session. `/dream` consolidates what happened into it.
+- **An interactive conversation** — `nanobot`, with no arguments, on the
+  terminal. The history carries across turns and across processes.
 - **Scheduled jobs** — the agent can schedule a reminder or a recurring task,
   in the chat that asked for it, and the reply lands back there.
 - **Local triggers** — a named prompt you can run from any chat, so the thing

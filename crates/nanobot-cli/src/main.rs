@@ -50,10 +50,10 @@ struct Cli {
     verbose: u8,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum Command {
     /// Show runtime, provider, and channel status.
     Status,
@@ -231,27 +231,30 @@ fn load_dotenv_files() -> DotenvReport {
 }
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    match cli.command {
-        Command::Status => cmd_status(&cli),
-        Command::Gateway { background } => gateway_cmd::run(&cli, background).await,
-        Command::Serve => serve_cmd::run(&cli).await,
-        Command::Onboard { wizard } => {
+    match cli.command.clone() {
+        // No subcommand: an interactive conversation, which is what a user
+        // typing `nanobot` and pressing Enter expects.
+        None => cmd_interactive(&cli).await,
+        Some(Command::Status) => cmd_status(&cli),
+        Some(Command::Gateway { background }) => gateway_cmd::run(&cli, background).await,
+        Some(Command::Serve) => serve_cmd::run(&cli).await,
+        Some(Command::Onboard { wizard }) => {
             let outcome = onboard_cmd::run(&cli, wizard)?;
             onboard_cmd::report(&outcome);
             Ok(())
         }
-        Command::Service { command, args } => {
+        Some(Command::Service { command, args }) => {
             service_cmd::run(cli.config.as_deref(), &args, &command)
         }
-        Command::Agent { message, buffered } => {
+        Some(Command::Agent { message, buffered }) => {
             cmd_agent(cli.config.as_deref(), &cli.workspace, message, buffered).await
         }
-        Command::Sessions => info_cmd::sessions(&cli),
-        Command::Channels => info_cmd::channels(&cli),
-        Command::Logs { lines } => info_cmd::logs(&cli, lines),
-        Command::Trigger { ref command } => trigger_cmd::run(&cli, command),
-        Command::Stop => cmd_stop(&cli),
-        Command::Restart => cmd_restart(&cli),
+        Some(Command::Sessions) => info_cmd::sessions(&cli),
+        Some(Command::Channels) => info_cmd::channels(&cli),
+        Some(Command::Logs { lines }) => info_cmd::logs(&cli, lines),
+        Some(Command::Trigger { ref command }) => trigger_cmd::run(&cli, command),
+        Some(Command::Stop) => cmd_stop(&cli),
+        Some(Command::Restart) => cmd_restart(&cli),
     }
 }
 
@@ -321,7 +324,7 @@ async fn cmd_agent(
         config: config_path.map(std::path::Path::to_path_buf),
         workspace: workspace.clone(),
         verbose: 0,
-        command: Command::Status,
+        command: Some(Command::Status),
     };
     let (config, resolved_path, presence, load_error) = load_runtime_config(&cli);
     if let Some(err) = load_error {
@@ -331,14 +334,15 @@ async fn cmd_agent(
         return Err("no config file found; run `nanobot onboard` first".into());
     }
 
-    let prompt = message.unwrap_or_else(|| {
-        // Interactive mode arrives in Phase C with the TUI. Until then, tell the
-        // user what to do rather than reading stdin and appearing to hang.
-        eprintln!("No --message given. Interactive mode lands in Phase C.");
-        eprintln!("Try: nanobot agent -m \"Hello!\"");
-        String::new()
-    });
-    if prompt.is_empty() {
+    let prompt = match message {
+        Some(prompt) => prompt,
+        // No `--message`: an interactive conversation.
+        None => {
+            let mut output = Output::Stream(std::io::stdout());
+            return cmd_interactive_with(cli.config.as_deref(), &cli.workspace, &mut output).await;
+        }
+    };
+    if prompt.trim().is_empty() {
         return Ok(());
     }
 
@@ -375,6 +379,46 @@ async fn cmd_agent(
             config.agents.defaults.max_tokens
         );
     }
+    Ok(())
+}
+
+/// Runs an interactive conversation on the terminal.
+///
+/// # Errors
+///
+/// Returns an error when the configuration or the provider is not usable.
+async fn cmd_interactive(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Output::Stream(std::io::stdout());
+    cmd_interactive_with(cli.config.as_deref(), &cli.workspace, &mut output).await
+}
+
+/// Runs an interactive conversation with a chosen output.
+///
+/// # Errors
+///
+/// Returns an error when the configuration or the provider is not usable.
+async fn cmd_interactive_with(
+    config_path: Option<&std::path::Path>,
+    workspace: &Option<PathBuf>,
+    output: &mut Output,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli {
+        config: config_path.map(std::path::Path::to_path_buf),
+        workspace: workspace.clone(),
+        verbose: 0,
+        command: None,
+    };
+    let (config, resolved, presence, load_error) = load_runtime_config(&cli);
+    if let Some(err) = load_error {
+        return Err(err.into());
+    }
+    if presence == ConfigPresence::Missing {
+        return Err("no config file found; run `nanobot onboard` first".into());
+    }
+    if let Some(problem) = provider_setup_problem(&config).err() {
+        return Err(problem.into());
+    }
+    agent::run_interactive(&config, &resolved, output).await?;
     Ok(())
 }
 
