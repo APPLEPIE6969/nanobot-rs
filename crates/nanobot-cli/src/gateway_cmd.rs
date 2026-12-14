@@ -256,6 +256,16 @@ pub async fn run(cli: &Cli, background: bool) -> Result<(), Box<dyn std::error::
                 // The channel and the loop share one pairing store, so a code
                 // the sender was given is the code `/pairing approve` acts on.
                 cfg.pairing = Some(pairing.clone());
+                // A voice note is transcribed before the agent sees it. The
+                // service is optional: without one, a voice message still
+                // arrives, with a note that it could not be transcribed.
+                cfg.transcriber = nanobot_tools::transcription::OpenAiTranscriber::from_config(
+                    &config,
+                )
+                .map(|transcriber| {
+                    Arc::new(transcriber) as nanobot_tools::transcription::SharedTranscriber
+                });
+                cfg.max_audio_bytes = (config.transcription.max_upload_mb as u64) * 1024 * 1024;
                 match nanobot_tools::TelegramChannel::new(cfg, gateway.sink()) {
                     Ok(channel) => {
                         let bus = gateway.outbound();

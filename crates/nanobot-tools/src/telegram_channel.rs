@@ -37,6 +37,10 @@ pub struct TelegramConfig {
     pub allowed_users: Vec<String>,
     /// The pairing store, when the channel uses one.
     pub pairing: Option<Arc<PairingStore>>,
+    /// The transcription service, when one is configured.
+    pub transcriber: Option<crate::transcription::SharedTranscriber>,
+    /// The largest audio file that is downloaded.
+    pub max_audio_bytes: u64,
 }
 
 impl TelegramConfig {
@@ -127,6 +131,8 @@ impl TelegramConfig {
             base_url: base_url.trim_end_matches('/').to_string(),
             allowed_users,
             pairing: None,
+            transcriber: None,
+            max_audio_bytes: 25 * 1024 * 1024,
         })
     }
 
@@ -301,11 +307,78 @@ impl TelegramChannel {
             }
             return;
         }
-        let inbound = update.to_inbound();
+        let mut inbound = update.to_inbound();
+
+        // A voice note is a file the model cannot read. Transcribing it turns
+        // the file into text the agent can reason about.
+        if let Some(audio) = &update.audio {
+            match self.transcribe(audio).await {
+                Ok(text) => {
+                    inbound.content = format!("[voice message]\n{text}");
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "the voice message could not be transcribed");
+                    // The message still goes through, with a note. Dropping it
+                    // would look like the bot ignored the user.
+                    inbound.content = format!("[voice message — could not be transcribed: {err}]");
+                }
+            }
+        }
+
         last_seen.insert(inbound.chat_id.clone(), update.message_id);
         if let Err(err) = self.sink.enqueue(inbound).await {
             tracing::warn!(error = %err, "could not queue a telegram message");
         }
+    }
+
+    /// Downloads and transcribes a voice note.
+    async fn transcribe(&self, audio: &telegram::AudioFile) -> Result<String, String> {
+        let Some(transcriber) = &self.config.transcriber else {
+            return Err("no transcription service is configured".to_string());
+        };
+        let bytes = self.download_audio(audio).await?;
+        transcriber
+            .transcribe(&bytes, &format!("voice.{}", audio.extension))
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// Downloads an audio file from Telegram.
+    ///
+    /// The Bot API needs two calls: `getFile` for the path, and then the
+    /// file itself. The path is not in the update.
+    async fn download_audio(&self, audio: &telegram::AudioFile) -> Result<Vec<u8>, String> {
+        let value = self
+            .call("getFile", serde_json::json!({"file_id": audio.file_id}))
+            .await
+            .map_err(|err| err.to_string())?;
+        let path = value
+            .get("result")
+            .and_then(|result| result.get("file_path"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| "telegram returned no file path".to_string())?;
+        let url = format!(
+            "{}/file/bot{}/{path}",
+            self.config.base_url, self.config.token
+        );
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("telegram returned {}", response.status()));
+        }
+        let bytes = response.bytes().await.map_err(|err| err.to_string())?;
+        let limit = self.config.max_audio_bytes;
+        if bytes.len() as u64 > limit {
+            return Err(format!(
+                "the voice message is larger than the {} MB limit",
+                limit / (1024 * 1024)
+            ));
+        }
+        Ok(bytes.to_vec())
     }
 
     /// Sends a pairing code to an unknown sender.
@@ -859,6 +932,8 @@ mod tests {
                 base_url: self.base_url.clone(),
                 allowed_users: vec!["4242".into()],
                 pairing: None,
+                transcriber: None,
+                max_audio_bytes: 25 * 1024 * 1024,
             }
         }
 
@@ -891,6 +966,24 @@ mod tests {
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
             }
+        }
+    }
+
+    /// A transcriber that always answers the same thing.
+    #[derive(Debug)]
+    struct StubTranscriber;
+
+    #[async_trait::async_trait]
+    impl crate::transcription::Transcription for StubTranscriber {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        async fn transcribe(
+            &self,
+            _audio: &[u8],
+            _filename: &str,
+        ) -> Result<String, crate::transcription::TranscriptionError> {
+            Ok("PLATYPUS".to_string())
         }
     }
 
@@ -1123,6 +1216,8 @@ mod tests {
                 base_url: "http://127.0.0.1:1".into(),
                 allowed_users: vec![],
                 pairing: None,
+                transcriber: None,
+                max_audio_bytes: 25 * 1024 * 1024,
             },
             inbound_sink(),
         )
@@ -1304,6 +1399,8 @@ mod tests {
             base_url: "http://127.0.0.1:1".into(),
             allowed_users: vec![],
             pairing: None,
+            transcriber: None,
+            max_audio_bytes: 25 * 1024 * 1024,
         };
         assert!(!config.permits("4242"));
     }
@@ -1315,6 +1412,8 @@ mod tests {
             base_url: "http://127.0.0.1:1".into(),
             allowed_users: vec!["*".into()],
             pairing: None,
+            transcriber: None,
+            max_audio_bytes: 25 * 1024 * 1024,
         };
         assert!(config.permits("4242"));
     }
@@ -1374,6 +1473,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_voice_message_is_transcribed_before_the_agent_sees_it() {
+        // A voice note is a file the model cannot read. Transcribing it turns
+        // the file into text the agent can reason about.
+        let fake = FakeTelegram::start(vec![
+            (
+                "getUpdates",
+                "200",
+                r#"{"ok":true,"result":[{"update_id":21,"message":{"message_id":6,"from":{"id":4242},"chat":{"id":4242,"type":"private"},"voice":{"file_id":"abc123","duration":3}}}]}"#,
+            ),
+            (
+                "getFile",
+                "200",
+                r#"{"ok":true,"result":{"file_id":"abc123","file_path":"voice/file_1.oga"}}"#,
+            ),
+        ]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut inbound_rx) = bus.clone().into_parts();
+        let mut config = fake.config();
+        config.transcriber = Some(Arc::new(StubTranscriber));
+        let channel = TelegramChannel::new(config, sink).expect("channel");
+        let (shutdown, rx) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(channel.run(Arc::new(bus.clone()), rx));
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), inbound_rx.recv())
+            .await
+            .expect("the voice message should be delivered")
+            .expect("bus open");
+        assert!(
+            received.content.contains("PLATYPUS"),
+            "the transcript is missing: {}",
+            received.content
+        );
+        assert!(
+            received.content.contains("voice message"),
+            "the message is not marked as a voice note: {}",
+            received.content
+        );
+        // The file was fetched before the transcription.
+        assert!(
+            fake.methods().contains(&"getFile".to_string()),
+            "the audio was never fetched; saw {:?}",
+            fake.methods()
+        );
+
+        let _ = shutdown.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[tokio::test]
+    async fn a_voice_message_that_cannot_be_transcribed_still_arrives() {
+        // Dropping it would look like the bot ignored the user.
+        let fake = FakeTelegram::start(vec![
+            (
+                "getUpdates",
+                "200",
+                r#"{"ok":true,"result":[{"update_id":22,"message":{"message_id":7,"from":{"id":4242},"chat":{"id":4242,"type":"private"},"voice":{"file_id":"abc123"}}}]}"#,
+            ),
+            (
+                "getFile",
+                "200",
+                r#"{"ok":true,"result":{"file_id":"abc123","file_path":"voice/file_1.oga"}}"#,
+            ),
+        ]);
+        let bus = MessageBus::with_limits(16, 64);
+        let (sink, mut inbound_rx) = bus.clone().into_parts();
+        let mut config = fake.config();
+        // No transcriber: the service is not configured.
+        config.transcriber = None;
+        let channel = TelegramChannel::new(config, sink).expect("channel");
+        let (shutdown, rx) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(channel.run(Arc::new(bus.clone()), rx));
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(5), inbound_rx.recv())
+            .await
+            .expect("the voice message should be delivered")
+            .expect("bus open");
+        assert!(
+            received.content.contains("could not be transcribed"),
+            "{}",
+            received.content
+        );
+
+        let _ = shutdown.send(true);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), worker).await;
+    }
+
+    #[tokio::test]
     async fn a_failed_poll_is_retried_rather_than_killing_the_loop() {
         // One bad poll must not end the bot. It sleeps and tries again.
         let fake = FakeTelegram::start(vec![("getUpdates", "500", r#"{"ok":false}"#)]);
@@ -1410,6 +1596,8 @@ mod tests {
                 base_url: "http://127.0.0.1:1".into(),
                 allowed_users: vec![],
                 pairing: None,
+                transcriber: None,
+                max_audio_bytes: 25 * 1024 * 1024,
             },
             bus.sink(),
         )

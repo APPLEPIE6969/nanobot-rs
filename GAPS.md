@@ -144,7 +144,12 @@ Missing: `webui`, `sessions restore-workspace`, `plugins`, `provider` (OAuth),
   under a different account and `~` would resolve elsewhere. Not verified
   against a live service registration: the machine this was built on refuses
   the UAC prompt, so the elevated path is exercised by unit tests only.
-- **Audio transcription** — 263 lines.
+- ~~**Audio transcription**~~ — **done**: a `Transcription` trait and an
+  OpenAI-compatible implementation, wired into the Telegram channel so a voice
+  note is transcribed before the agent sees it. The service is optional, and a
+  message that cannot be transcribed still arrives with a note saying so. Not
+  verified against a live service — no credential with an audio endpoint is
+  configured here.
 - ~~**Subagents**~~ — **done**: an `nanobot-subagent` crate with a `spawn`
   tool. Background or inline, a concurrency limit, and a subagent cannot
   spawn a subagent. Not done: the per-channel display of a running

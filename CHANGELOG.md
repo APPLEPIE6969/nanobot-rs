@@ -184,6 +184,40 @@ first is a different policy, applied at a moment the caller cannot see.
 
 fmt, clippy -D warnings, build clean; 993 tests pass.
 
+## 14-12-2026 - Voice messages: a voice note is a file the model cannot read
+
+The Telegram channel now transcribes a voice note before the agent sees it.
+The transcript replaces the note's text, so the agent reasons about what was
+said rather than about a file id.
+
+The API is the OpenAI-compatible `/audio/transcriptions` endpoint, because
+that is what the provider ecosystem speaks: OpenAI, Groq and the rest expose
+the same shape with a different base URL and a different model name. The
+service is optional — without one, a voice message still arrives, carrying a
+note that it could not be transcribed, because dropping it would look like the
+bot ignored the user.
+
+A voice note, an audio file and an audio document are all audio; they differ
+in where the file id lives and what it is called, and the format is carried
+through so the service decodes it correctly. The download is bounded by
+`transcription.maxUploadMb`.
+
+Verified:
+
+```
+a voice message carries the audio to transcribe      -> the file id and the format
+the transcript reaches the agent                     -> "[voice message]\nPLATYPUS"
+a voice message that cannot be transcribed arrives  -> "could not be transcribed"
+the transcriber posts the file and reads the text   -> against a local server
+```
+
+**Not verified:** against a live transcription service. No credential with an
+audio endpoint is configured here — NVIDIA's catalogue has no
+`/audio/transcriptions`, and the OpenRouter account has no credits — so the
+request is exercised against a local server that speaks the same API.
+
+fmt, clippy -D warnings, build clean; 1212 tests pass.
+
 ## 14-12-2026 - The background gateway: `--background`, `stop`, `restart`
 The gateway can now run as a detached process, and be stopped and restarted
 without finding its pid.

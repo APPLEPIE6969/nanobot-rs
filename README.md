@@ -326,8 +326,8 @@ addresses all of them, not five replies.
   hand-rolled SigV4 signer. Request bodies are checked for parity against captures
   from the Python implementation.
 - **Telegram** — long polling, streaming partials, HTML markdown with native tables,
-  forum topics, and pairing: an unknown sender gets a code, and an approved chat
-  approves it with `/pairing approve <code>`.
+  forum topics, voice-message transcription, and pairing: an unknown sender
+  gets a code, and an approved chat approves it with `/pairing approve <code>`.
 - **Discord** — the Gateway for messages, the REST API for replies, a typing
   indicator, attachments, and the same pairing rules.
 - **Slack** — Socket Mode, the group policy (`open`, `mention`, `allowlist`),
@@ -368,7 +368,7 @@ addresses all of them, not five replies.
 
 [`GAPS.md`](GAPS.md) has the full list with reasoning. The short version: most
 of the tools, all channels but Telegram, Discord and Slack, no web UI, no
-audio, no plugins.
+plugins.
 ---
 
 ## Licence and acknowledgements

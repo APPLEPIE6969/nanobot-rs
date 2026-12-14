@@ -56,6 +56,25 @@ error disguises an authentication failure as a missing feature.
 
 ## Tools
 
+### A test server that does not read the request body breaks the client
+
+The first version of the transcription test's fake server read the request one
+byte at a time and stopped on a boundary it had mistyped. The client waited
+for a response that never came, and the test failed after the client's
+five-minute timeout rather than after a millisecond.
+
+The rule from the web tools' fake server applies here too: **a server must
+read the whole request before it answers**. A server that answers while the
+request body is still arriving closes the connection under the client's feet,
+and the client blames its own decoder.
+
+The fix is to read the headers, parse `Content-Length`, and read exactly that
+many bytes — which is also what a real server does, and what makes the test
+worth having.
+
+Generalisable: when a test hangs rather than fails, suspect the fixture
+before the code. A hang is a symptom of one side waiting for the other.
+
 ### A deny pattern that does not compile is a command that runs
 
 The shell tool's deny list is a set of regular expressions. The Rust `regex`

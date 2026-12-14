@@ -46,6 +46,23 @@ pub struct Update {
     /// message from one does not, because replying there would announce the
     /// bot to everyone in the room.
     pub is_dm: bool,
+    /// The audio file to transcribe, when the message is a voice note.
+    ///
+    /// Telegram's `file_id` is stable for the file, and the path has to be
+    /// fetched separately — the Bot API does not put the path in the update.
+    pub audio: Option<AudioFile>,
+}
+
+/// An audio file attached to a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioFile {
+    /// Telegram's file id.
+    pub file_id: String,
+    /// The file's extension, used to tell the transcriber the format.
+    ///
+    /// Telegram's voice notes are Ogg Opus; an uploaded audio file can be
+    /// mp3, m4a, wav or any of a dozen others.
+    pub extension: String,
 }
 
 impl Update {
@@ -56,10 +73,19 @@ impl Update {
     /// makes the bot look broken.
     pub fn from_value(update: &Value) -> Option<Self> {
         let message = update.get("message")?;
-        // Only genuine text messages. A message with a photo has no text we can
-        // act on yet, and pretending otherwise would prompt a clarification
+        // Text, or an audio file to transcribe. A message with a photo has
+        // neither, and pretending otherwise would prompt a clarification
         // nobody needs.
-        let text = message.get("text")?.as_str()?.to_string();
+        let audio = audio_file(message);
+        let text = message
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                audio
+                    .as_ref()
+                    .map(|_| "[voice message — transcribing]".to_string())
+            })?;
         let chat_id = message.get("chat")?.get("id")?.as_i64()?;
         Some(Self {
             update_id: update.get("update_id")?.as_i64().unwrap_or(0),
@@ -78,6 +104,7 @@ impl Update {
                 .and_then(Value::as_str)
                 .map(|kind| kind == "private")
                 .unwrap_or(false),
+            audio,
         })
     }
 
@@ -103,6 +130,57 @@ impl Update {
                 .map(|thread| format!("telegram:{}:{}", self.chat_id, thread)),
             require_existing_session: false,
         }
+    }
+}
+
+/// The audio file on a message, if it has one.
+///
+/// A voice note, an audio file, and an audio document are all audio; they
+/// differ in where the file id lives and what it is called.
+fn audio_file(message: &Value) -> Option<AudioFile> {
+    let (container, extension) = if let Some(voice) = message.get("voice") {
+        (voice, "ogg")
+    } else if let Some(audio) = message.get("audio") {
+        (
+            audio,
+            audio
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .and_then(mime_extension)
+                .unwrap_or("mp3"),
+        )
+    } else {
+        let document = message.get("document")?;
+        let mime = document
+            .get("mime_type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !mime.starts_with("audio/") {
+            return None;
+        }
+        (document, mime_extension(mime).unwrap_or("mp3"))
+    };
+    let file_id = container.get("file_id")?.as_str()?.to_string();
+    if file_id.is_empty() {
+        return None;
+    }
+    Some(AudioFile {
+        file_id,
+        extension: extension.to_string(),
+    })
+}
+
+/// The file extension for an audio MIME type.
+fn mime_extension(mime: &str) -> Option<&'static str> {
+    match mime {
+        "audio/ogg" | "audio/opus" => Some("ogg"),
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "audio/webm" => Some("webm"),
+        "audio/flac" => Some("flac"),
+        "audio/aac" => Some("aac"),
+        _ => None,
     }
 }
 
@@ -374,6 +452,70 @@ mod tests {
             }))
             .is_none(),
             "a photo has no text to act on"
+        );
+    }
+
+    #[test]
+    fn a_voice_message_carries_the_audio_to_transcribe() {
+        let parsed = Update::from_value(&json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 2,
+                "chat": {"id": 1, "type": "private"},
+                "from": {"id": 99},
+                "voice": {"file_id": "abc123", "duration": 3}
+            }
+        }))
+        .expect("a voice message is answerable");
+        let audio = parsed.audio.expect("the audio file");
+        assert_eq!(audio.file_id, "abc123");
+        assert_eq!(audio.extension, "ogg");
+        assert!(parsed.text.contains("voice message"));
+    }
+
+    #[test]
+    fn an_audio_file_carries_its_format() {
+        let parsed = Update::from_value(&json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 2,
+                "chat": {"id": 1},
+                "audio": {"file_id": "def456", "mime_type": "audio/mpeg"}
+            }
+        }))
+        .expect("an audio message is answerable");
+        let audio = parsed.audio.expect("the audio file");
+        assert_eq!(audio.file_id, "def456");
+        assert_eq!(audio.extension, "mp3");
+    }
+
+    #[test]
+    fn an_audio_document_is_audio() {
+        let parsed = Update::from_value(&json!({
+            "update_id": 1,
+            "message": {
+                "message_id": 2,
+                "chat": {"id": 1},
+                "document": {"file_id": "ghi789", "mime_type": "audio/wav"}
+            }
+        }))
+        .expect("an audio document is answerable");
+        assert_eq!(parsed.audio.expect("the audio file").extension, "wav");
+    }
+
+    #[test]
+    fn a_document_that_is_not_audio_is_not_a_message() {
+        assert!(
+            Update::from_value(&json!({
+                "update_id": 1,
+                "message": {
+                    "message_id": 2,
+                    "chat": {"id": 1},
+                    "document": {"file_id": "x", "mime_type": "application/pdf"}
+                }
+            }))
+            .is_none(),
+            "a PDF is not something to transcribe"
         );
     }
 

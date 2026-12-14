@@ -22,6 +22,7 @@ pub mod streaming;
 pub mod telegram;
 pub mod telegram_channel;
 pub mod tool;
+pub mod transcription;
 pub mod triggers;
 pub mod web;
 pub mod write;
